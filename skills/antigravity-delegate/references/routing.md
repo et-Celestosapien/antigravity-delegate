@@ -20,13 +20,12 @@ Break-even in words: delegate when (writing the packet + reading the diff + expe
 ## 2. Pick the model (from benchmark B1, see `benchmarks.md`)
 | Work | Model |
 |---|---|
-| Mechanical: CSS, boilerplate, CRUD, docs, tests from a clear spec | `gemini-3.8-flash-high` |
-| Substantive coding: logic, multi-file features, refactors, test-driven work | `gemini-4-hydrogen-high` (`gemini-4-hydrogen-medium` for modest tasks) |
+| Mechanical: CSS, boilerplate, CRUD, docs, tests from a clear spec | `gemini-4-hydrogen-medium` (Flash 3.8 retired 2026-12-03; no agy run on mechanical packets yet) |
+| Substantive coding: logic, multi-file features, refactors, test-driven work | `gemini-4-hydrogen-high` |
 | Hard: cross-cutting, subtle invariants, or Hydrogen-high already failed once | `gemini-4-neon-high` (`gemini-4-neon-xhigh` after one failure; `gemini-4-hydrogen-xhigh` if `agy models` does not list Neon) |
-| Gemini pools low, Argon weekly 25% or more | `gemini-4-argon-high`, one packet at a time (a separate pool, not a quality step-up) |
 | Gemini pools low, Claude/GPT pool 20% or more | `claude-sonnet-5-5-high` through `agy` |
 
-Neon rows rest on published benchmarks, not agy runs (`models.md`, 2026-11-21): Neon-high scores AA 60 vs Hydrogen-xhigh 54 at about the same cost and time per task, and leads the AA Coding Agent Index. Neon-medium (AA 55, about Hydrogen-high's cost) is a candidate for substantive coding once the ledger has rows for it; until then Hydrogen-high stays the default because it has the measured agy evidence. Carbon is not in `agy models`.
+Neon rows rest on published benchmarks, not agy runs (`models.md`, 2026-11-21): Neon-high scores AA 60 vs Hydrogen-xhigh 54 at about the same cost and time per task, and leads the AA Coding Agent Index. Neon-medium (AA 55, about Hydrogen-high's cost) is a candidate for substantive coding once the ledger has rows for it; until then Hydrogen-high stays the default because it has the measured agy evidence. Argon and Flash 3.8 are retired; Carbon is listed but dominated by Neon-high (same AA score, higher price, over twice the time), so it is not routed to.
 
 Hydrogen's and Neon's quota pools are unknown (see `benchmarks.md`, `models.md`). Apply the Gemini quota gate (weekly and five-hour both 10% or more) to it, and after Hydrogen runs read every `/usage` row, not only Gemini, so a different pool cannot drain unseen. Always pass `--model`. Evidence is one run per cell on small packets, so treat the table as the starting point and let the ledger correct it.
 
@@ -41,8 +40,8 @@ Rough sizing, order of magnitude only: writing or reading a changed line costs a
 | # | Task | Points | Verdict |
 |---|---|---|---|
 | 1 | Rename a variable in one file, 8 lines | under 15 lines | KEEP outright |
-| 2 | CSS for a new card, 60 lines, clear spec, only a visual check, can run in the background | diff +1, ratio +1, no check -1, independent +1 = 2 | DELEGATE (because background) to Flash |
-| 3 | CRUD views, forms and tests for a new model, 6 files, 220 lines, short spec | +2, +1, tests +1, independent +1 = 5 | DELEGATE to Flash |
+| 2 | CSS for a new card, 60 lines, clear spec, only a visual check, can run in the background | diff +1, ratio +1, no check -1, independent +1 = 2 | DELEGATE (because background) to Hydrogen-medium |
+| 3 | CRUD views, forms and tests for a new model, 6 files, 220 lines, short spec | +2, +1, tests +1, independent +1 = 5 | DELEGATE to Hydrogen-medium |
 | 4 | Fix a race in payment retries, 20 lines, sensitive, hard to test | 0, ratio -2, no check -1, sensitive -1 = -4 | KEEP |
 | 5 | "Make the dashboard better" | ambiguity 2 | KEEP, ask the owner what better means |
 | 6 | Three independent features in separate folders, about 100 lines each, tests available | each: +1, +1, +1, +1 = 4 | SPLIT into 3 tasks, DELEGATE each (Hydrogen-high) |

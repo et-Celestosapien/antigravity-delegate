@@ -23,7 +23,7 @@ A wave is every task whose dependencies are already merged. The cap comes from t
 | under 30% | 1 |
 | unreadable (command fails, "quota unavailable", no such row) | 1, and say so in the verdict line |
 
-Also lower the cap by the Gemini **weekly** row, which the digest skill shares: 40% or more changes nothing, 15-39% means at most 2, under 15% means 1. The Argon and Claude/GPT-pool rules in `SKILL.md` (Step 0) still apply per task.
+Also lower the cap by the Gemini **weekly** row, which the digest skill shares: 40% or more changes nothing, 15-39% means at most 2, under 15% means 1. The Claude/GPT-pool rules in `SKILL.md` (Step 0) still apply per task.
 
 ## 3. Isolation per task
 Tier 0 and 1: `git worktree add ..\<repo>-<id> -b agy/<goal>-<id> <integration branch>`. Tier 2: an isolated clone as described under permission tiers in `SKILL.md`. One folder per task, never shared.

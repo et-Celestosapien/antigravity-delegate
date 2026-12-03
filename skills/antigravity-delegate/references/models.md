@@ -7,11 +7,12 @@ Desk research only: nothing here was run through `agy`. Sources are Google's lau
 |---|---|---|---|---|
 | `gemini-4-neon-` (new 2026-11-18) | low, medium, high, xhigh | $3 / $15 | $0.15 | 1M (one source says 512K inside Antigravity) |
 | `gemini-4-hydrogen-` | low, medium, high, xhigh | $1.50 / $7.50 | $0.075 | 1M |
-| `gemini-4-argon-` | low, medium, high | $2 / $10 until 2026-11-30, then $4 / $20 | $0.10, then $0.20 | 1M |
-| `gemini-3.8-flash-` | low, medium, high | $0.75 / $3.75 until 2026-12-31, then $1.50 / $7.50 | not found | not found |
+| `gemini-4-argon-` | **retired from agy by 2026-12-03** | models.dev: $4 / $20 | $0.20 | 1M |
+| `gemini-4-carbon-` | low, medium, high (**listed in agy since 2026-12-03**) | $4 / $20 | $0.20 | 1M |
+| `gemini-3.8-flash-` | **retired from agy by 2026-12-03** | models.dev: $0.75 / $3.75 | | 1M |
 | `gemini-pro-orchestrator-neon` / `-g1-pro` | n/a | Orchestrator presets: Neon plans and Hydrogen executes (the `-g1-pro` one is labelled Argon) | | |
 
-Gemini 4 Carbon (API: $2 / $10 until 2026-11-30, then $4 / $20) is **not** in the `agy models` list: do not route to it. Antigravity subscription quota is not billed per token, so list prices are a proxy for relative cost, not your quota burn; no source states a per-model quota multiplier or pool.
+Updated 2026-12-03 (agy 1.5.23, models.dev snapshot): the effort ids above for Argon and Flash are gone from `agy models`, Carbon is now listed. Carbon is dominated by Neon-high (section 3), so do not route to it unless Neon is unavailable. Antigravity subscription quota is not billed per token, so list prices are a proxy for relative cost, not your quota burn; no source states a per-model quota multiplier or pool.
 
 ## 2. Effectiveness
 | Benchmark (basis) | Neon | Hydrogen | Argon | Reference points |

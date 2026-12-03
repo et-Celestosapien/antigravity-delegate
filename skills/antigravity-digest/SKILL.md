@@ -1,6 +1,6 @@
 ---
 name: antigravity-digest
-description: Delegate token-heavy reading of PDFs and documents (guidelines, drug manuals, papers, reports) to the Antigravity CLI (agy) running Gemini Flash, get verbatim structured digests with page citations, verify the numbers against the PDF text layer, then let Claude write the deliverable (slides, summary, report). Has a clinical-guideline mode for oncology-style material (doses, regimens, staging, flowcharts). Use when the user gives a folder of source material to summarise or research for a presentation, or says digest / read these for me / use Gemini for the reading.
+description: Delegate token-heavy reading of PDFs and documents (guidelines, drug manuals, papers, reports) to the Antigravity CLI (agy) running Gemini 4 Hydrogen (Flash, the original reader, is retired), get verbatim structured digests with page citations, verify the numbers against the PDF text layer, then let Claude write the deliverable (slides, summary, report). Has a clinical-guideline mode for oncology-style material (doses, regimens, staging, flowcharts). Use when the user gives a folder of source material to summarise or research for a presentation, or says digest / read these for me / use Gemini for the reading.
 ---
 
 # antigravity-digest: Gemini reads, Claude verifies and writes
@@ -22,7 +22,7 @@ Confidentiality: everything the worker reads goes to Google. Ask before sending 
 Write down: topic, audience, deliverable, and the section list (for clinical decks: risk factors, histologies, staging, work-up, general management, systemic therapy, radiotherapy). Inventory the folder (file, pages, MB). Work from a working folder such as `<project>\digest\<topic>\`, with one subfolder per packet so parallel packets (max 3) never share files.
 
 ## Step 2: locate (Claude, free)
-Search the text layer instead of making Flash search:
+Search the text layer instead of making the worker search:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File <this skill's dir>\scripts\find-pages.ps1 -Pdf "<file.pdf>" -Pattern "gemcitabine" -All "cisplatin,bladder"
 ```
@@ -37,9 +37,9 @@ qpdf "<file.pdf>" --pages . 890-891 -- "<packet>\slice.pdf"
 `qpdf` is installed with `winget install --id QPDF.QPDF -e` (ask the user first; it may not be on PATH in an open shell, check `C:\Program Files\qpdf*\bin`). Never send a text extract of a dose or table page in place of the PDF.
 
 ## Step 4: launch
-From the packet folder (writes are allowed only there). Files outside it need `--add-dir <folder>` on that launch; the slice inside the packet folder does not. Always pass `--model` (`gemini-3.8-flash-high` is the tested reading model; Hydrogen is only benchmarked for coding, see `antigravity-delegate`'s `references/benchmarks.md`), no `--effort` with a `-high` id, call `agy` directly with `2>&1`, `--log-file`, run in the background, up to 3 at once.
+From the packet folder (writes are allowed only there). Files outside it need `--add-dir <folder>` on that launch; the slice inside the packet folder does not. Always pass `--model` (`gemini-4-hydrogen-high` since 2026-12-03, because Flash 3.8, the tested reading model, is retired; Hydrogen is untested for page-image reading, so spot-check the first digest against the PDF, and it is only benchmarked for coding, see `antigravity-delegate`'s `references/benchmarks.md`), no `--effort` with a `-high` id, call `agy` directly with `2>&1`, `--log-file`, run in the background, up to 3 at once.
 ```powershell
-agy -p $prompt --mode accept-edits --add-dir "<source folder>" --model gemini-3.8-flash-high --print-timeout 20m --log-file "<packet>\agy.log" 2>&1
+agy -p $prompt --mode accept-edits --add-dir "<source folder>" --model gemini-4-hydrogen-high --print-timeout 20m --log-file "<packet>\agy.log" 2>&1
 ```
 Prompt template (fill the brackets):
 ```
