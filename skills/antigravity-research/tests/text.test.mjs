@@ -65,3 +65,30 @@ test('a failed fact says why, and numbers are listed', () => {
   assert.match(checkFact({ value: '49', quote: 'Response was 45.4% overall' }, paper).why, /49/);
   assert.deepEqual(numbers('1,250 pts, 33·6–64·8, −3.2'), ['1250', '33.6', '64.8', '-3.2']);
 });
+
+for (const [name, text, value, quote, ok] of [
+  ['"=" claimed, paper says "<"', 'the difference was p<0.001 in all', 'p=0.001', 'difference was p<0.001', false],
+  ['"<" claimed, paper says "="', 'the difference was p=0.05 in all', 'p<0.05', 'difference was p=0.05', false],
+  ['same comparator, spaced', 'the difference was p < 0.001 in all', 'p<0.001', 'difference was p<0.001', true],
+  ['"<=" is "≤"', 'age <= 65 years were eligible', '≤65', 'age ≤ 65 years', true],
+  ['"=" matches a bare cell', 'OS | 0.82 | 0.41', 'p=0.82', 'OS | 0.82 | 0.41', true],
+  ['starts after "<"', 'the difference was p<0.001 in all patients', 'p=0.001', '0.001 in all patients', false],
+  ['starts after "≥"', 'age ≥65 years were eligible', '65', '65 years were eligible', false],
+  ['words not in quote', 'mortality was not significantly reduced here', 'significantly reduced mortality', 'significantly reduced here', false],
+  ['words in quote', 'mortality was not significantly reduced here', 'not significantly reduced', 'not significantly reduced here', true],
+  ['wrong unit', 'the dose was 5 g daily', '5 mg', 'dose was 5 g', false],
+  ['missing %', 'response in 45 of the patients', '45%', 'response in 45 of', false],
+  ['both micro signs', 'the dose was 5 \u00b5g daily', '5 \u03bcg', 'dose was 5 \u00b5g', true],
+  ['spaced minus', 'change was − 3.2 points overall', '3.2', '3.2 points overall', false],
+  ['spaced minus kept', 'change was − 3.2 points overall', '-3.2', 'change was −3.2 points', true],
+  ['spaced minus in a cell', 'Change | 12 (3) | − 3.2 points | 5', '3.2', '3.2 points | 5', false],
+  ['spaced thousands', 'we saw 12 500 cases here', '500', '500 cases here', false],
+  ['spaced thousands, whole quote', 'we saw 12 500 cases here', '500', 'we saw 12 500 cases', false],
+  ['spaced thousands, right value', 'we saw 12 500 cases here', '12500', 'we saw 12 500 cases', true],
+  ['cells are not joined', 'n | 12 | 500 | total', '12500', '12 | 500 | total', false],
+  ['cells are two numbers, real quote', 'n | 12 | 500 | total', '500', '12 | 500 | total', true],
+  ['rows are two numbers', 'n | 12\n500 | total | x', '500', '500 | total | x', true],
+  ['spaced range', 'CI 33.6 – 64.8 months overall', '64.8', '64.8 months overall', true],
+]) test(`fact: ${name}`, () => assert.equal(checkFact({ value, quote }, text).ok, ok));
+
+test('numbers keep their comparator', () => assert.deepEqual(numbers('p<0.001, ≥65, p = 0.05'), ['<0.001', '≥65', '0.05']));

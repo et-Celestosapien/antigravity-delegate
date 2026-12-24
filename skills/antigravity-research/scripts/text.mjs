@@ -96,20 +96,28 @@ export function paperText(xml) {
 }
 
 // Comparison is token by token, so spacing around punctuation never matters and a number is never split.
-// A number carries its minus sign and its power; a dash written straight after a number, word, % or bracket is a range.
+// A number carries its comparator, minus sign and power. A dash right after a number, word, % or bracket is not a sign,
+// nor is a spaced dash after a number (a range).
 const NUMBER = String.raw`(?:\d+(?:\.\d+)*|(?<![\p{L}\p{N}])\.\d+)(?:\^-?\d+)?`;
-const TOKEN = new RegExp(String.raw`(?<![\p{L}\p{N}%)\]])-${NUMBER}|${NUMBER}|\p{L}+|[^\s\p{L}\p{N}]`, 'gu');
-const tokens = (s) => String(s ?? '')
+const SIGN = String.raw`(?:(?<![\p{L}\p{N}%)\]])-|(?<![\p{N}%)\]]\s*)-\s+)`;
+const TOKEN = new RegExp(String.raw`(?:[<>≤≥]\s*)?${SIGN}?${NUMBER}|\p{L}+|[^\s\p{L}\p{N}]`, 'gu');
+const UNITS = new Set(['mg', 'g', 'µg', 'mcg', 'kg', 'gy', 'cgy', 'ml', 'l', 'mmol', 'µmol', '%'].map((u) => u.normalize('NFKC')));
+const tokens = (s) => (String(s ?? '')
   .replace(/[⁰¹²³⁴-⁹⁺⁻]+/g, (m) => `^${m.normalize('NFKC')}`)
   .replace(/(?<=\d)[\u00a0\u2009\u202f](?=\d{3}(?!\d))/g, '')
+  // "12 500" may be one number, so "500" alone is never read out of it; a "|" or line break keeps cells apart.
+  .replace(/(?<=(?<![\d.,^])\d{1,3}(?:\d{3})*) +(?=\d{3}(?!\d))/g, '')
   .normalize('NFKC')
   .replace(/·/g, '.')
   .replace(/[\p{Pd}−]/gu, '-')
+  .replace(/<=|=<|≦|⩽/g, '≤')
+  .replace(/>=|=>|≧|⩾/g, '≥')
   .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '')
-  .replace(/\|/g, ' ')
+  .replace(/\n/g, '|')
   .toLowerCase()
-  .match(TOKEN) ?? [];
-const isNumber = (t) => /^-?\.?\d/.test(t);
+  .match(TOKEN) ?? []).filter((t) => t !== '|').map((t) => t.replace(/\s+/g, ''));
+const isNumber = (t) => /^[<>≤≥]?-?\.?\d/.test(t);
+const holds = (all, part) => `\n${all.join('\n')}\n`.includes(`\n${part.join('\n')}\n`);
 
 export const numbers = (s) => tokens(s).filter(isNumber);
 
@@ -121,7 +129,9 @@ export function checkFact(fact, text) {
   if (!value) return fail('no value');
   if (quote.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length < 3) return fail('quote is missing or under three words');
   const quoted = tokens(quote);
-  if (!`\n${tokens(text).join('\n')}\n`.includes(`\n${quoted.join('\n')}\n`)) return fail('quote is not in the paper');
-  const absent = numbers(value).filter((n) => !quoted.includes(n));
+  if (!holds(tokens(text), quoted)) return fail('quote is not in the paper');
+  const wanted = tokens(value);
+  if (!wanted.some(isNumber)) return holds(quoted, wanted) ? { ...fact, ok: true } : fail('value is not in the quote');
+  const absent = wanted.filter((t) => (isNumber(t) || UNITS.has(t)) && !quoted.includes(t));
   return absent.length ? fail(`not in the quote: ${absent.join(', ')}`) : { ...fact, ok: true };
 }
