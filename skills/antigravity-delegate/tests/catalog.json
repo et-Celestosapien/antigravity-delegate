@@ -1,0 +1,5 @@
+{"data":[
+{"id":"google/gemini-4-neon","context_length":1000000,"pricing":{"prompt":"0.000003","completion":"0.000015"},"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{"coding_agent_index":59,"intelligence_index":59}}},
+{"id":"google/gemini-4-hydrogen","context_length":1000000,"pricing":{"prompt":"0.0000015","completion":"0.0000075"},"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{"coding_agent_index":52,"intelligence_index":51}}},
+{"id":"anthropic/claude-sonnet-5.5","context_length":1000000,"pricing":{"prompt":"0.000002","completion":"0.00001"},"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{"coding_agent_index":56,"intelligence_index":52}}}
+]}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "antigravity-delegate",
-  "description": "Delegate implementation packets from Claude Code to the Antigravity CLI (agy), then review and commit.",
+  "description": "Claude plans and reviews; the Antigravity CLI writes the code.",
   "owner": {
     "name": "et-Celestosapien",
     "url": "https://github.com/et-Celestosapien"
@@ -9,9 +9,20 @@
   "plugins": [
     {
       "name": "antigravity-delegate",
-      "description": "Quota-aware, worktree-isolated delegation of coding packets to the Antigravity CLI, with Claude as architect and reviewer.",
+      "description": "Claude plans and reviews while the Antigravity CLI (agy) writes the code in isolated git worktrees. One launcher handles permissions, tests and model choice (refreshed daily from public benchmarks), with opt-in automatic delegation in every project. Also delegates PDF reading with verified digests.",
       "source": "./",
-      "category": "productivity"
+      "category": "development",
+      "tags": [
+        "antigravity",
+        "agy",
+        "gemini",
+        "delegation",
+        "subagents",
+        "worktree",
+        "orchestration",
+        "code-review",
+        "pdf"
+      ]
     }
   ]
 }
