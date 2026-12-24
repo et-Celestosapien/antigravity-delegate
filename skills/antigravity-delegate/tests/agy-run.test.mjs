@@ -153,10 +153,10 @@ describe('agy-run', { concurrency: 4 }, () => {
 
   test('auto switch drives the session hook', async () => {
     const s = setup();
-    const hook = (cwd) => execFileSync('node', [here('../../../hooks/session-start.mjs')], { input: JSON.stringify({ cwd }), encoding: 'utf8', env: { ...process.env, AGY_DELEGATE_HOME: s.home } });
+    const hook = (cwd) => execFileSync('node', [here('../../../hooks/auto-delegate.mjs')], { input: JSON.stringify({ cwd }), encoding: 'utf8', env: { ...process.env, AGY_DELEGATE_HOME: s.home } });
     assert.equal(hook(s.repo), '');
     await s.run(['auto', 'on']);
-    assert.match(hook(s.repo), /load the antigravity-delegate skill/);
+    assert.match(hook(s.repo), /load the skill antigravity-delegate/);
     await s.run(['auto', 'off', '--project', s.repo]);
     assert.equal(hook(join(s.repo, 'src')), '');
     assert.notEqual(hook(`${s.repo}2`), '');
