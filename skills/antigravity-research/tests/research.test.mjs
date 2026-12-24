@@ -234,6 +234,24 @@ test('screen: a shared reason cannot exclude a randomised trial', async (t) => {
   assert.equal(ok.code, 0, ok.err);
 });
 
+test('screen: a title pasted onto a reason does not make it another one', async (t) => {
+  const s = await filled(t);
+  const title = (i) => `Three-arm phase III trial comparing regimen ${i} with surgery alone`;
+  s.edit((state) => {
+    for (let i = 0; i < 6; i++) state.records[`MED-${i}`] = { ...state.records[BARE], id: `MED-${i}`, title: title(i), pubTypes: ['Randomized Controlled Trial'] };
+  });
+  const pasted = [title(0), title(1).toUpperCase(), `${title(2).slice(0, -4)}...`, 'three arm, phase III trial...', `"${title(4)}."`, title(5)];
+  const r = await s.screen(pasted.map((text, i) => ({ id: `MED-${i}`, include: false, reason: `not the comparison asked: ${text}` })));
+  assert.equal(r.code, 1);
+  assert.match(r.err, /6 randomised trial\(s\) share the reason "not the comparison asked" among 6/);
+  for (const reason of [title(0), 'Three-arm phase III trial: ']) {
+    const only = await s.screen([{ id: 'MED-0', include: false, reason }]);
+    assert.equal(only.code, 1, reason);
+    assert.match(only.err, /names no rule/);
+  }
+  assert.equal(s.state().records['MED-0'].status, 'candidate');
+});
+
 test('screen: a reason must name a rule', async (t) => {
   const s = await filled(t);
   for (const reason of ['', 'Not directly relevant / lower priority for quick review', 'low priority', 'less  relevant', 'for this quick review']) {

@@ -180,6 +180,21 @@ function list(topic, o) {
   return [`page ${page} of ${pages.length}, ${counts}`, ...pages[page - 1], ...more].join('\n');
 }
 
+const words = (s) => String(s ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+// A title pasted onto a stock reason, whole or from its first 4 words, does not make it another reason.
+function ownWords(reason, title) {
+  const left = words(reason); const name = words(title);
+  const least = Math.min(4, name.length);
+  for (let i = 0; least && i < left.length; ) {
+    let n = 0;
+    while (n < name.length && left[i + n] === name[n]) n++;
+    if (n < least) { i++; continue; }
+    if (left[i + n] && name[n]?.startsWith(left[i + n])) n++; // a title cut short mid-word
+    left.splice(i, n);
+  }
+  return left;
+}
+
 // What a review still lacks, so that nothing cut off or only named is forgotten.
 function stillOpen(review) {
   const records = Object.values(review.records);
@@ -205,7 +220,7 @@ function screen(topic, o) {
     if (!record) problems.push(`unknown paper ${id}`);
     else if (typeof include !== 'boolean') problems.push(`${id}: include must be true or false`);
     else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
-    else if (!include && (!String(reason ?? '').trim() || VAGUE.test(reason))) vague.push(id);
+    else if (!include && (!ownWords(reason, record.title).length || VAGUE.test(reason))) vague.push(id);
     else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group });
   }
   if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
@@ -213,9 +228,9 @@ function screen(topic, o) {
   if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
   // One reason for a pile of papers means they were not read: a randomised trial cannot go that way.
   const excluded = Object.values(review.records).filter((r) => r.status === 'excluded' && !r.retracted);
-  for (const group of Object.values(Object.groupBy(excluded, (r) => String(r.reason).toLowerCase().replace(/\s+/g, '')))) {
+  for (const group of Object.values(Object.groupBy(excluded, (r) => ownWords(r.reason, r.title).join('')))) {
     const rcts = group.filter((r) => typeOf(r) === 'RCT');
-    if (group.length > 5 && rcts.length) problems.push(`${rcts.length} randomised trial(s) share the reason "${group[0].reason}" among ${group.length} excluded papers: ${rcts.slice(0, 10).map((r) => `${r.id} ${r.title}`).join('; ')}${rcts.length > 10 ? '; ...' : ''}. Read the abstract (list ${topic} --paper <id>) and give each a reason of its own that names the rule it breaks`);
+    if (group.length > 5 && rcts.length) problems.push(`${rcts.length} randomised trial(s) share the reason "${ownWords(group[0].reason, group[0].title).join(' ')}" among ${group.length} excluded papers: ${rcts.slice(0, 10).map((r) => `${r.id} ${r.title}`).join('; ')}${rcts.length > 10 ? '; ...' : ''}. Read the abstract (list ${topic} --paper <id>) and give each a reason of its own that names the rule it breaks`);
   }
   if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
   save(review);
