@@ -121,11 +121,20 @@ const holds = (all, part) => `\n${all.join('\n')}\n`.includes(`\n${part.join('\n
 
 export const numbers = (s) => tokens(s).filter(isNumber);
 
+// Numbers with their "%": "55 %", "55 percent" and both ends of "5-10%" are percentages.
+export function amounts(s) {
+  const all = tokens(String(s ?? '').replace(/\s*\bper ?cent\b/gi, '%'));
+  const percent = [];
+  for (let i = all.length - 1; i >= 0; i--) percent[i] = isNumber(all[i]) && (all[i + 1] === '%' || (['-', 'to'].includes(all[i + 1]) && !!percent[i + 2]));
+  return all.flatMap((t, i) => (isNumber(t) ? [percent[i] ? `${t}%` : t] : []));
+}
+
 export function checkFact(fact, text) {
   const value = String(fact.value ?? '').trim();
   const quote = String(fact.quote ?? '');
   const fail = (why) => ({ ...fact, ok: false, why });
-  if (/^not reported\.?$/i.test(value)) return { ...fact, ok: true };
+  // Its quote is never checked, so it is not kept.
+  if (/^not reported\.?$/i.test(value)) return { ...fact, quote: '', ok: true };
   if (!value) return fail('no value');
   if (quote.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length < 3) return fail('quote is missing or under three words');
   const quoted = tokens(quote);

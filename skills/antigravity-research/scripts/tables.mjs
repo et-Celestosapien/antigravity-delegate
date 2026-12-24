@@ -1,5 +1,5 @@
 // The files a person reads (CSV tables, references, search log) and the check of the written summary.
-import { numbers } from './text.mjs';
+import { amounts, numbers } from './text.mjs';
 
 export const included = (review) => Object.values(review.records).filter((r) => r.status === 'included' && !r.retracted);
 // Every fact of a form, wherever it sits.
@@ -9,7 +9,7 @@ const isExcluded = (r) => r.status === 'excluded' || r.retracted;
 // A leading apostrophe stops Excel running a cell as a formula; a plain negative number stays a number.
 const cell = (v) => {
   const s = String(v ?? '');
-  return `"${(/^[=+@\t\r]|^-(?!\d+(?:\.\d+)?$)/.test(s) ? `'${s}` : s).replaceAll('"', '""')}"`;
+  return `"${(/^[\t\r]|^\s*(?:[=+@＝＋－＠]|-(?!\d+(?:\.\d+)?$))/.test(s) ? `'${s}` : s).replaceAll('"', '""')}"`;
 };
 // The BOM makes Excel read UTF-8.
 export const toCsv = (rows) => `\uFEFF${rows.map((r) => `${r.map(cell).join(',')}\r\n`).join('')}`;
@@ -85,14 +85,18 @@ const cited = (s) => [...new Set([...s.matchAll(MARK)].flatMap(([mark]) => [...m
 
 // Digits that belong to a name: JCOG1109, PD-L1, KEYNOTE-585, 5-FU.
 const NAME = /(?<![\p{L}\p{N}])(?:(?=\p{L}*\p{Lu})\p{L}+\d[\p{L}\p{N}]*|\p{Lu}\p{L}*\p{Lu}\p{L}*-\d+\p{L}*|\d-\p{Lu}{2,})(?![\p{L}\p{N}%]|[.,]\d)/gu;
-// "grade 3" or "NEO-AEGIS 2": a label and a whole number.
-const LABELLED = /(?<![\p{L}\p{N}])(\p{L}+(?:-\p{L}+)*)\s+(\d+)(?![\p{L}\p{N}%]|[.,]\d)/gu;
-const isLabel = (w) => /^(?:grade|stage|phase|type|ecog|asa|arm)$/i.test(w) || /^(?:\p{Lu}{3,}|(?=.*\p{Lu})\p{L}+(?:-\p{L}+)+)$/u.test(w);
+// "grade 3" or "NEO-AEGIS 2": a label and a whole number, not followed by a unit or a time.
+const UNIT = String.raw`(?:%|(?:[Pp]er ?cent|[Mm]onths?|mos?|[Yy]ears?|yrs?|[Ww]eeks?|wks?|[Dd]ays?|[Hh]ours?|[Mm]in(?:ute)?s?|mg|µg|mcg|g|kg|m[Ll]|[Ll]|mmol|µmol|c?Gy|mm ?Hg|cm|mm|points?)(?![\p{L}\p{N}]))`;
+const LABELLED = new RegExp(String.raw`(?<![\p{L}\p{N}])(\p{L}+(?:-\p{L}+)*)\s+(\d+)(?![\p{L}\p{N}]|[.,]\d|[\s\p{Pd}]*${UNIT})`, 'gu');
+// A trial name is hyphenated with a capital, or is in capitals and in the title or trial group of a cited paper.
+const isLabel = (w, cited) => /^(?:grade|stage|phase|type|ecog|asa)$/i.test(w) || /^(?=.*\p{Lu})\p{L}+(?:-\p{L}+)+$/u.test(w)
+  || (/^\p{Lu}{3,}$/u.test(w) && cited.some((s) => s.names.has(w.toLowerCase())));
 const flat = (s) => s.replace(/\p{Pd}/gu, '-').replace(/\s+/g, ' ').toLowerCase();
 
 const BULLET = /^\s*(?:[-*+]|(\d{1,2})[.)])\s+/;
-// Ends of sentences. A citation after the full stop stays with its sentence.
-const END = /(?<=[.!?][*_"”')]*(?:\s*\[[\d\s,;\p{Pd}]+\])*)(?<!\b(?:[Vv]s|al|e\.g|i\.e|approx|cf|ca|Fig|No|Dr)\.(?:\s*\[[\d\s,;\p{Pd}]+\])*)\s+(?=[\p{Lu}\p{N}(*_"“])/gu;
+const STOP = /[.!?][*_"”’')]*/g;
+const ABBREVIATION = /\b(?:[Vv]s|al|e\.g|i\.e|approx|cf|ca|Fig|No|Dr)\.$/;
+const MARKS = new RegExp(`^(?:\\s*${MARK.source})+`, 'u');
 
 // Paragraphs, list items and table rows with the line each starts on. Headings and a reference list are left out.
 function blocks(lines) {
@@ -107,23 +111,36 @@ function blocks(lines) {
       if (/^(?:references|reference list|sources|bibliography)\s*:?\s*$/i.test(heading[2])) skip = heading[1].length;
       return;
     }
-    const line = raw.replace(/^\s*>\s+/, '');
+    // ">" marks a quotation only where the block starts as one; wrapped into a paragraph it is "more than".
+    const quote = /^\s*>\s/.test(raw) && (!open || open.quote);
+    const line = quote ? raw.replace(/^\s*>\s+/, '') : raw;
     if (skip || !line.trim()) { open = null; return; }
     const bullet = line.match(BULLET);
     // A wrapped line that happens to start "24. " is not a list item.
     const item = bullet && (!bullet[1] || bullet[1] === '1' || !open || open.item);
-    if (line.trim().startsWith('|')) { out.push({ line: i + 1, text: line, row: true }); open = null; } else if (item || !open) {
-      open = { line: i + 1, text: item ? line.replace(BULLET, '') : line, item: !!item };
+    // A table row needs no leading pipe.
+    if (/(?<!\\)\|/.test(line)) { out.push({ line: i + 1, text: line.replace(BULLET, ''), row: true }); open = null; } else if (item || !open) {
+      open = { line: i + 1, text: item ? line.replace(BULLET, '') : line, item: !!item, quote };
       out.push(open);
     } else open.text += `\n${line}`;
   });
   return out;
 }
 
+// A sentence ends at any full stop: splitting too often only raises a false alarm, too seldom hides a wrong citation.
 function sentences({ line, text, row }) {
-  const cuts = row ? [] : [...text.matchAll(END)];
-  const starts = [0, ...cuts.map((c) => c.index + c[0].length)];
-  return starts.map((from, i) => ({ line: line + text.slice(0, from).split('\n').length - 1, text: text.slice(from, cuts[i]?.index ?? text.length) }));
+  const starts = [0];
+  for (const stop of row ? [] : text.matchAll(STOP)) {
+    const before = text.slice(0, stop.index);
+    let end = stop.index + stop[0].length;
+    if (ABBREVIATION.test(`${before}.`)) continue;
+    // "months. [1]" keeps its mark; after "months [1]." or before a lower-case word the mark opens the next sentence.
+    const marks = text.slice(end).match(MARKS)?.[0];
+    if (marks && !/\]\s*[*_"”’')]*$/.test(before) && !/^\s*\p{Ll}/u.test(text.slice(end + marks.length))) end += marks.length;
+    const gap = text.slice(end).match(/^\s+/)?.[0];
+    if (gap && end >= starts.at(-1)) starts.push(end + gap.length);
+  }
+  return starts.map((from, i) => ({ line: line + text.slice(0, from).split('\n').length - 1, text: text.slice(from, starts[i + 1] ?? text.length) }));
 }
 
 export function checkSummary(summary, review, papers) {
@@ -138,29 +155,33 @@ export function checkSummary(summary, review, papers) {
 
   const sources = new Map(papers.map((p) => {
     const good = p.form ? facts(p.form).filter((f) => f.ok && !/^not reported\.?$/i.test(f.value.trim())) : [];
-    return [p.record.ref, { usable: good.length > 0, text: flat(p.text), numbers: [...good.flatMap((f) => [...numbers(f.value), ...numbers(f.quote)]), ...numbers(p.record.year)] }];
+    const names = new Set(`${p.record.title} ${p.record.group}`.toLowerCase().match(/\p{L}+/gu));
+    return [p.record.ref, { usable: good.length > 0, text: flat(p.text), names, numbers: [...good.flatMap((f) => [...amounts(f.value), ...amounts(f.quote)]), ...amounts(p.record.year)] }];
   }));
   const records = Object.values(review.records);
-  const asked = numbers(JSON.stringify(review.question));
+  const asked = amounts(JSON.stringify(review.question));
   const counts = [review.searches.length, records.length, records.filter(isExcluded).length, sources.size].map(String);
 
   for (const { line, text } of blocks(lines).flatMap(sentences)) {
     const refs = cited(text);
     const unknown = refs.filter((n) => !sources.has(n));
     for (const n of unknown) report(line, `[${n}] has no reference`, text);
-    const behind = refs.length ? refs.flatMap((n) => sources.get(n) ?? []) : [...sources.values()];
+    const behind = refs.flatMap((n) => sources.get(n) ?? []);
     const bare = text.replace(MARK, ' ; ').replace(NAME, ' ; ').replace(LABELLED, (all, word, n) =>
-      (isLabel(word) && behind.some((s) => new RegExp(`(?<![\\p{L}\\p{N}])${flat(word)} ${n}(?!\\p{N}|[.,]\\d)`, 'u').test(s.text)) ? ' ; ' : all));
-    const found = numbers(bare);
+      (isLabel(word, behind) && behind.some((s) => new RegExp(`(?<![\\p{L}\\p{N}])${flat(word)} ${n}(?!\\p{N}|[.,]\\d)`, 'u').test(s.text)) ? ' ; ' : all));
+    const found = amounts(bare);
     if (!found.length) continue;
     if (refs.length && behind.length && !behind.some((s) => s.usable)) {
       report(line, `${refs.map((n) => `[${n}]`).join('')} is not extracted or UNVERIFIED and is all that is behind these numbers`, text);
       continue;
     }
-    // Counts of this review come from no paper, so a cited sentence cannot use them.
-    const allowed = new Set([...asked, ...behind.flatMap((s) => s.numbers), ...(refs.length ? [] : counts)]);
-    const wrong = [...new Set(found.filter((n) => !allowed.has(n)))];
-    if (wrong.length) report(line, `${wrong.join(', ')} ${refs.length ? `in no verified fact of ${refs.map((n) => `[${n}]`).join('')}` : 'in no verified fact'}`, text);
+    // Without a citation only the question and this review's counts can back a number; counts come from no paper.
+    const allowed = new Set([...asked, ...(refs.length ? behind.flatMap((s) => s.numbers) : counts)]);
+    const wrong = [...new Set(found.filter((n) => !allowed.has(n)))].map((n) => {
+      if (n.endsWith('%')) return allowed.has(n.slice(0, -1)) ? `${n} (found without %)` : n;
+      return allowed.has(`${n}%`) ? `${n} (found only with %)` : n;
+    });
+    if (wrong.length) report(line, `${wrong.join(', ')} ${refs.length ? `in no verified fact of ${refs.map((n) => `[${n}]`).join('')}` : 'needs a citation'}`, text);
   }
   return problems;
 }

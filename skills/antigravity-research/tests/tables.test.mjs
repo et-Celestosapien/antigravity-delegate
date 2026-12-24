@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { toCsv } from '../scripts/tables.mjs';
+import { checkFact } from '../scripts/text.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const PAPER_1 = 'We randomly assigned 120 patients to two groups.\nMedian survival was 49.4 months with drug and 24.0 months with placebo (hazard ratio 0.66; p<0.001).\nGrade 3 events were common in the NEO-X 2 cohort.\nThe change was -3.2 points in adults ≥65 years.';
@@ -62,6 +63,15 @@ function sandbox(t, { records, forms = { 'MED-1': form(), 'MED-2': form2() }, pa
 test('toCsv: BOM, quoting, formulas guarded, negative numbers left alone', () => {
   assert.equal(toCsv([['Müller ≥5', '=1+1', '-3.2', 'a"b']]), '\uFEFF"Müller ≥5","\'=1+1","-3.2","a""b"\r\n');
   assert.equal(toCsv([['+1', '@x', '\tx', '\rx', '-1+cmd', '-3', null]]), '\uFEFF"\'+1","\'@x","\'\tx","\'\rx","\'-1+cmd","-3",""\r\n');
+});
+
+test('toCsv: formulas behind leading blanks and in full-width signs are guarded too', () => {
+  for (const v of [' =1', '\n=1', ' \r\n+1', '  @x', ' -1+cmd', '＝1', '＋1', '－1', '＠x', ' ＝1']) assert.equal(toCsv([[v]]), `\uFEFF"'${v}"\r\n`, JSON.stringify(v));
+  assert.equal(toCsv([[' -3.2', ' x = 1']]), '\uFEFF" -3.2"," x = 1"\r\n');
+});
+
+test('a "Not reported" fact keeps no unchecked quote', () => {
+  assert.deepEqual(checkFact({ value: 'Not reported', quote: 'deaths were 77 in all' }, 'x'), { value: 'Not reported', quote: '', ok: true });
 });
 
 describe('commands', { concurrency: true }, () => {
@@ -261,5 +271,60 @@ with drug [1].
     assert.equal(r.code, 0, r.err);
     assert.match(r.out.trim(), /quota unavailable$/);
     assert.equal(existsSync(join(s.dir, 'summary.md')), true);
+  });
+
+  // Trial A [1] has 49.4, Trial B [2] has 31.5; each case is one summary and the line problems it must give.
+  const check = async (t, body, expected, over) => {
+    const s = sandbox(t, over);
+    const r = await s.finish(`# R\n\n${body}\n`);
+    const found = problems(r.out);
+    assert.equal(found.length, expected.length, `${body}\n${r.out}`);
+    expected.forEach((e, i) => assert.match(found[i], e, body));
+  };
+
+  test('finish: a sentence ends at a full stop whatever comes next', async (t) => {
+    for (const next of ['pCR favoured drug [2].', 'mRNA was measured [2].', '≥ half responded [2].', '[2] agreed.', '"so" did others [2].']) {
+      await check(t, `Survival was 31.5 months [1]. ${next}`, [/^line 3: 31\.5 in no verified fact of \[1\]/]);
+    }
+    await check(t, 'Survival was 31.5 months [1]. p<0.001 was seen [2].', [/: 31\.5 /, /: <0\.001 in no verified fact of \[2\]/]);
+    await check(t, 'Survival was 49.4 months. [1] Surgery gave 31.5 months. [2]\nBoth vs. 120 patients (e.g. 49.4 months) [1].', []);
+    await check(t, 'Survival was 31.5 months. [2] agreed on that.', [/: 31\.5 needs a citation/]);
+  });
+
+  test('finish: table rows without leading pipes do not share citations', async (t) => {
+    await check(t, 'Study | Median\n---|---\nTrial A [1] | 31.5\nTrial B [2] | 49.4', [/^line 5: 31\.5 /, /^line 6: 49\.4 /]);
+  });
+
+  test('finish: an uncited sentence may hold only question numbers and review counts', async (t) => {
+    await check(t, 'In adults ≥18, 2 papers came from 1 search.', []);
+    await check(t, 'Median survival was 49.4 months in 2021.', [/: 49\.4, 2021 needs a citation/]);
+    await check(t, 'Grade 3 events were common.', [/: 3 needs a citation/]);
+  });
+
+  test('finish: % belongs to its number', async (t) => {
+    const forms = { 'MED-1': form({ follow_up: fact('55 patients', 'of whom 55 patients'), funding: fact('5–10% and 70 %', 'in 5–10% and 70 % of cases') }), 'MED-2': form2() };
+    const papers = { 'MED-1': `${PAPER_1}\nof whom 55 patients\nin 5–10% and 70 % of cases`, 'MED-2': PAPER_2 };
+    const over = { forms, papers };
+    await check(t, 'It was 55% [1].', [/: 55% \(found without %\) in no verified fact of \[1\]/], over);
+    await check(t, 'It was 55 percent [1].', [/: 55% \(found without %\)/], over);
+    await check(t, 'It was 70 patients [1].', [/: 70 \(found only with %\)/], over);
+    await check(t, 'It was 5 [1].', [/: 5 \(found only with %\)/], over);
+    await check(t, 'It was 55 [1], 5% to 10 % [1], 5-10% [1] and 70% [1].', [], over);
+  });
+
+  test('finish: raw text backs only grades, stages and trial names', async (t) => {
+    const papers = { 'MED-1': `${PAPER_1}\nDFS 24 months. ORR 40 overall. arm 7. CROSS 4 trial. FAST 6 protocol. Stage 3 disease. CROSS 9 months.`, 'MED-2': PAPER_2 };
+    const over = { papers, records: [record('MED-1', { group: 'CROSS' }), record('MED-2', { text: 'abstract' })] };
+    for (const [body, n] of [['DFS 24 months was seen [1].', 24], ['ORR 40 was seen [1].', 40], ['In arm 7 it rose [1].', 7], ['FAST 6 was used [1].', 6], ['CROSS 9 months was seen [1].', 9]]) {
+      await check(t, body, [new RegExp(`: ${n} in no verified fact`)], over);
+    }
+    await check(t, 'Stage 3 patients in CROSS 4 and NEO-X 2 had grade 3 events [1].', [], over);
+  });
+
+  test('finish: ">" is a comparator unless the block began as a quotation', async (t) => {
+    const forms = { 'MED-1': form({ follow_up: fact('90%', 'response in 90% overall') }), 'MED-2': form2() };
+    const over = { forms, papers: { 'MED-1': `${PAPER_1}\nresponse in 90% overall`, 'MED-2': PAPER_2 } };
+    await check(t, 'Response was seen in\n> 90% of patients [1].', [/: >90% /], over);
+    await check(t, '> Response was seen in 90% [1].\n> It was 90% [1].\n\n> 90% responded [1].', [], over);
   });
 });
