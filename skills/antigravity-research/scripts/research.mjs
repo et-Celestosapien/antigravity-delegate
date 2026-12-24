@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
@@ -12,12 +13,13 @@ import { buildTables, checkSummary, included } from './tables.mjs';
 import { paperText } from './text.mjs';
 import { FORM, checkForm, extractPaper, fits, searchWeb, summary } from './workers.mjs';
 
-const HELP = `research start <topic> --question <file.json>
+const HELP = `research start <topic> --question <file.json> [--anywhere]   from the project folder; a temporary one needs --anywhere
 research search <topic> --query <Europe PMC query> [--max 100]
 research cited <topic> --paper <id> --match <words>
-research list <topic>
-research screen <topic> --decisions <file.json>     [{ "id", "include", "reason", "group"? }]
-research fetch <topic>
+research list <topic> [--status candidate|included|excluded]   one line per record, trials first
+research list <topic> --paper <id>                   one record with its abstract
+research screen <topic> --decisions <file.json>     [{ "id", "include", "reason", "group"? }]; a reason names the rule broken
+research fetch <topic>                               once every record has a decision
 research fetch <topic> --paper <id> --file <path.pdf|path.txt>
 research websearch <topic>
 research extract <topic>
@@ -25,6 +27,9 @@ research verify <topic>
 research tables <topic>
 research finish <topic>                              checks summary.md`;
 const MAX_INCLUDED = 30;
+const STATUSES = ['candidate', 'included', 'excluded'];
+const VAGUE = /low(er)?[\s-]*priority|not\s+directly\s+relevant|less\s+relevant|quick\s+review/i;
+const SEE_REST = 'search again with --max up to 500, or narrow the query';
 
 function fail(message) { throw new Error(message); }
 const today = () => new Date().toISOString().slice(0, 10);
@@ -50,19 +55,30 @@ export function save(review) {
   writeJson(join(folder(review.topic), 'review.json'), review);
 }
 
+// Links and Windows short names (CELEST~1) are resolved on both sides. macOS also has /tmp besides tmpdir().
+function temporary(path) {
+  const real = realpathSync.native(path);
+  return [tmpdir(), ...(process.platform === 'win32' ? [] : ['/tmp'])].some((dir) => {
+    const inside = relative(realpathSync.native(dir), real);
+    return inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+  });
+}
+
 function start(topic, o) {
   const dir = folder(topic);
   if (!o.question) fail('--question <file> is required');
+  if (!o.anywhere && temporary(process.cwd())) fail('this is a temporary folder, the user would not find the review: run start from the user\'s project folder (--anywhere to use this one)');
   if (existsSync(join(dir, 'review.json'))) fail(`review "${topic}" already exists: use another topic`);
   const question = readJsonFile(o.question);
   const quota = readQuota();
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, '.gitignore'), 'papers/\n');
   save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} });
-  if (!quota) return 'quota unavailable';
+  const where = `review folder: ${resolve(dir)}`;
+  if (!quota) return `quota unavailable\n\n${where}`;
   return ['| Quota | Before | Resets |', '|---|---|---|',
     ...Object.entries(quota).flatMap(([pool, windows]) => Object.entries(windows).map(([name, b]) =>
-      `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`))].join('\n');
+      `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`)), '', where].join('\n');
 }
 
 // Fresh database details replace the old ones; what was decided about a paper stays.
@@ -88,9 +104,9 @@ async function searchCommand(topic, o) {
   const { hits, records } = await search(o.query, max);
   const review = load(topic);
   const added = add(review, records, `search: ${o.query}`);
-  review.searches.push({ query: o.query, date: today(), hits, taken: records.length });
+  review.searches.push({ query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
   save(review);
-  return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken` } : {}) };
+  return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken; ${SEE_REST}` } : {}) };
 }
 
 const known = (review, id) => (Object.hasOwn(review.records, id) ? review.records[id] : fail(`unknown paper ${id}`));
@@ -116,18 +132,52 @@ async function cited(topic, o) {
   return { listed, noId, titleNotMatched, notFound: matched.size, taken: records.length, added };
 }
 
-function list(topic) {
-  const records = Object.values(load(topic).records);
+// A meta-analysis or review of randomised trials says "randomised" too, so those are recognised before the title is.
+function typeOf({ pubTypes, title }) {
+  const types = pubTypes.join('; ');
+  if (/randomi[sz]ed[ -]controlled[ -]trial|clinical trial, phase iii\b/i.test(types)) return 'RCT';
+  if (/meta-?analysis/i.test(`${types}; ${title}`)) return 'META';
+  if (/review/i.test(types) || /systematic review/i.test(title)) return 'REVIEW';
+  return /(?<!non[- ]?)randomi[sz]ed/i.test(title) ? 'RCT' : '';
+}
+const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
+const linkOf = (r) => (r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`);
+const row = (parts) => parts.filter(Boolean).join(' | ');
+
+// Compact text: the whole list must be readable in one go.
+function list(topic, o) {
+  const review = load(topic);
+  if (o.paper !== undefined) {
+    const r = known(review, o.paper);
+    return [row([r.id, r.year, typeOf(r), flags(r), r.group, r.status]), r.title, r.authors, r.journal,
+      r.pubTypes.join(', '), r.trialIds.join(', '), r.reason && `reason: ${r.reason}`, linkOf(r), '', r.abstract || 'no abstract'].filter((x) => x !== false && x !== undefined).join('\n');
+  }
+  if (o.status !== undefined && !STATUSES.includes(o.status)) fail(`--status must be ${STATUSES.join(', ')}`);
+  const records = Object.values(review.records);
   const trials = {};
   for (const r of records) for (const t of r.trialIds) (trials[t] ??= []).push(r.id);
-  return {
-    records: records.map((r) => ({
-      id: r.id, status: r.status, year: r.year, title: r.title, journal: r.journal, pubTypes: r.pubTypes,
-      flags: [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean),
-      ...(r.trialIds.length ? { trialIds: r.trialIds } : {}), ...(r.group ? { group: r.group } : {}), ...(r.reason ? { reason: r.reason } : {}),
-    })),
+  const rank = (r) => ({ RCT: 0, META: 1 })[typeOf(r)] ?? 2;
+  return [
+    `${records.length} records: ${STATUSES.map((s) => `${records.filter((r) => r.status === s).length} ${s}`).join(', ')}`,
+    ...records.filter((r) => !o.status || r.status === o.status)
+      .sort((a, b) => rank(a) - rank(b) || String(b.year).localeCompare(String(a.year)))
+      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, r.title])),
     // Possibly the same patients: Claude judges, nothing is merged here.
-    sameTrial: Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trialId, ids]) => ({ trialId, ids })),
+    ...Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trial, ids]) => `same trial ${trial}: ${ids.join(', ')}`),
+  ].join('\n');
+}
+
+// What a review still lacks, so that nothing cut off or only named is forgotten.
+function stillOpen(review) {
+  const records = Object.values(review.records);
+  const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [s.query, s])); // a later full run clears it
+  const cutOff = [...last.values()].filter((s) => s.cut).map(({ query, hits, taken }) => ({ query, hits, taken }));
+  const text = records.map((r) => `${r.title}\n${r.abstract}`).join('\n').toLowerCase();
+  const unseen = [...new Set(review.searches.flatMap((s) => s.also_seen ?? []))].filter((name) => !text.includes(name.toLowerCase()));
+  return {
+    undecided: records.filter((r) => r.status === 'candidate').length,
+    ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_REST } : {}),
+    ...(unseen.length ? { alsoSeenNotFound: unseen } : {}),
   };
 }
 
@@ -136,20 +186,27 @@ function screen(topic, o) {
   if (!o.decisions) fail('--decisions <file> is required');
   const decisions = readJsonFile(o.decisions);
   if (!Array.isArray(decisions)) fail('the decisions file must hold a list');
-  const problems = [];
+  const problems = []; const vague = [];
   for (const { id, include, reason, group } of decisions) {
     const record = Object.hasOwn(review.records, id) ? review.records[id] : null;
     if (!record) problems.push(`unknown paper ${id}`);
     else if (typeof include !== 'boolean') problems.push(`${id}: include must be true or false`);
     else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
-    else if (!include && !String(reason ?? '').trim()) problems.push(`${id}: an exclusion needs a reason`);
+    else if (!include && (!String(reason ?? '').trim() || VAGUE.test(reason))) vague.push(id);
     else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group });
   }
+  if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
   const count = Object.values(review.records).filter((r) => r.status === 'included').length;
   if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
+  // One reason for a pile of papers means they were not read: a randomised trial cannot go that way.
+  const excluded = Object.values(review.records).filter((r) => r.status === 'excluded' && !r.retracted);
+  for (const group of Object.values(Object.groupBy(excluded, (r) => String(r.reason).toLowerCase().replace(/\s+/g, '')))) {
+    const rcts = group.filter((r) => typeOf(r) === 'RCT');
+    if (group.length > 5 && rcts.length) problems.push(`${rcts.length} randomised trial(s) share the reason "${group[0].reason}" among ${group.length} excluded papers: ${rcts.slice(0, 10).map((r) => `${r.id} ${r.title}`).join('; ')}${rcts.length > 10 ? '; ...' : ''}. Read the abstract (list ${topic} --paper <id>) and give each a reason of its own that names the rule it breaks`);
+  }
   if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
   save(review);
-  return { decided: decisions.length, included: count };
+  return { decided: decisions.length, included: count, open: stillOpen(review) };
 }
 
 // The readable body of a full-text reply, or null when it has none (front matter only, or not an article at all).
@@ -163,6 +220,8 @@ function article(xml) {
 
 async function fetchPapers(topic, o) {
   const review = load(topic);
+  const undecided = Object.values(review.records).filter((r) => r.status === 'candidate').length;
+  if (undecided) fail(`${undecided} record(s) have no decision: screen every record first (list ${topic} --status candidate)`);
   const dir = join(folder(topic), 'papers');
   const file = (r) => join(dir, `${r.id}.txt`);
   mkdirSync(dir, { recursive: true });
@@ -189,7 +248,7 @@ async function fetchPapers(topic, o) {
     if (r.imageTables) done.missingTables.push({ id: r.id, link, imageTables: r.imageTables });
   };
   for (const r of Object.values(review.records).filter((x) => x.status === 'included')) {
-    const link = r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`;
+    const link = linkOf(r);
     if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { report(r, link); continue; }
     if (r.text === 'pdf') { done.failed.push({ id: r.id, error: 'supplied file is missing, give it again' }); continue; }
     let full = null;
@@ -372,11 +431,11 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   try {
     const { positionals: [command, topic], values } = parseArgs({
       allowPositionals: true,
-      options: { question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one },
+      options: { question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, anywhere: { type: 'boolean' } },
     });
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
-      list: () => list(topic), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
+      list: () => list(topic, values), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
       websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic),
       tables: () => tables(topic), finish: () => finish(topic),
     };

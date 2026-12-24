@@ -5,7 +5,7 @@ description: Quick evidence review of a clinical, medical or scientific question
 
 # antigravity-research: Gemini searches and extracts, scripts check, Claude judges
 
-The user asks in plain words and does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's current project folder; everything is saved in `research/<topic>/` there. Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
+The user does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's project folder; everything is saved in `research/<topic>/` there. Never `cd` away from it. Read command output whole, never through `head`, `tail`, `cut` or `grep`; if it was saved to a file, read all of that file. Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
 
 On Windows run these commands with the Bash tool and single-quote `--query`: Windows PowerShell 5.1 strips the double quotes inside a query.
 
@@ -15,7 +15,7 @@ On Windows run these commands with the Bash tool and single-quote `--query`: Win
 - **Confidentiality.** Search terms go to Europe PMC and Google; the question and the paper text go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
 
 ## When the user sees the quota
-The user cannot see command output, and a table left in it does not exist for them. Copy the whole table into your own reply text:
+The user cannot see command output, and a table left in it does not exist for them. Copy the whole table, its `Before` heading unchanged, into your own reply text:
 1. **First message:** the table `start` prints, sent before you run anything else.
 2. **Approval message** (step 5): the same table again, at the top.
 3. **End of the last reply:** the before-and-after table `finish` prints. It closes the reply, with nothing after it.
@@ -23,7 +23,7 @@ The user cannot see command output, and a table left in it does not exist for th
 If the review stops early (low quota, a failure, the user cancels), run `finish` anyway: it prints the table even when `summary.md` is missing. End with that table.
 
 ## 1. Question
-Write `question.json` (in a temporary folder): `question`, `population`, `intervention`, `comparison`, `outcomes`, `include`, `exclude`. Name the main outcomes; you check them at the end. Choose a short topic name (lower case, digits, hyphens).
+Write `question.json` (in `research/<topic>/`, or a temporary folder named by full path; `decisions.json` too): `question`, `population`, `intervention`, `comparison`, `outcomes`, `include`, `exclude`. Name the main outcomes; you check them at the end. Choose a short topic name (lower case, digits, hyphens).
 ```
 research start <topic> --question <question.json>
 ```
@@ -37,7 +37,7 @@ A good query joins one bracket per concept with `AND`, synonyms inside it with `
 ```
 (TITLE:esophageal OR TITLE:oesophageal OR TITLE:"esophagogastric junction" OR TITLE:"oesophagogastric junction") AND (ABSTRACT:chemoradiotherapy OR ABSTRACT:chemoradiation) AND (ABSTRACT:"perioperative chemotherapy" OR ABSTRACT:FLOT) AND PUB_TYPE:"Randomized Controlled Trial"
 ```
-Then name a key trial you know should be there (here ESOPEC) and look for it in `research list`. If it is missing, or there are few hits, widen: drop `PUB_TYPE`, replace `TITLE:`/`ABSTRACT:` with plain terms, add synonyms, or remove the least essential concept. If the reply says `cut off`, raise `--max` or narrow. Run more than one query when one cannot cover the question (another for systematic reviews, one per comparator).
+Then name a key trial you know should be there (here ESOPEC) and look for it in `research list`. If it is missing, or there are few hits, widen: drop `PUB_TYPE`, replace `TITLE:`/`ABSTRACT:` with plain terms, add synonyms, or remove the least essential concept. If the reply says `cut off`, raise `--max` (up to 500) or narrow. Run more than one query when one cannot cover the question (another for systematic reviews, one per comparator).
 
 Then, in this order:
 1. `research websearch <topic>`: one Gemini worker looks for what was missed; a few minutes. Only papers a database confirms are added. If some lookups failed, run it again.
@@ -45,18 +45,18 @@ Then, in this order:
    ```
    research cited <topic> --paper <id> --match 'chemoradio perioperative FLOT'
    ```
-3. Chase every useful name in `also_seen` (trials the web search saw but did not list) with its own `search`, such as `--query 'TITLE:"TOPGEAR" OR ABSTRACT:"TOPGEAR"'`.
+3. Chase every useful name in `also_seen` (trials the web search saw but did not list; `screen` repeats those still missing) with its own `search`, such as `--query 'TITLE:"TOPGEAR" OR ABSTRACT:"TOPGEAR"'`.
 
 A paper no database confirms is not cited. Tell the user about important ones.
 
 ## 3. Screen
-`research list <topic>` shows every record, its flags, and `sameTrial` groups. Look at each flag:
+`research list <topic>` shows one line per record (trials first), its flags, and possible same trials. Decide from the title only for papers clearly off topic; read the abstract (`research list <topic> --paper <id>`) for every randomised trial and any paper in doubt. Look at each flag:
 - `asked for: ...` (a title note): the identifier led to a paper with a slightly different title. Make sure it is the paper meant, not a protocol, erratum or secondary report.
-- `retracted`: cannot be included. `preprint`: not peer reviewed; say so wherever you use it.
+- `preprint`: not peer reviewed; say so wherever you use it.
 - `image tables: N` (appears after `fetch`): those tables are not in the text. A result that may be in them is missing, not absent from the study.
-- Same trial: give all its reports one `group` (registration number or trial name), so patients are not counted twice. `sameTrial` only sees registration numbers printed in a title or abstract, so also match by trial name and authors. Prefer the main report; keep later follow-up in the same group.
+- Same trial: give all its reports one `group` (registration number or trial name), so patients are not counted twice. `same trial` only sees registration numbers printed in a title or abstract, so also match by trial name and authors. Prefer the main report; keep later follow-up in the same group.
 
-Decide every record against the include and exclude rules, at most 30 included:
+Decide every record against the include and exclude rules, at most 30 included; a reason names the rule broken. Deal with what the reply lists as `open`.
 ```
 research screen <topic> --decisions <decisions.json>
 [{ "id": "MED-1", "include": true, "reason": "randomised comparison", "group": "ESOPEC" },
@@ -131,4 +131,4 @@ It checks that each number is in a verified fact of the paper cited. Fix the sum
 The last reply gives the short answer, the file locations, what could not be verified or read, that it is a draft to verify before clinical use, and then the quota table from `finish`, last.
 
 ## If it stops midway
-State is saved after each step and finished papers are kept: run the same command again. In a new session, start with `research list <topic>`.
+Run the same command again: state is saved and finished papers are kept. In a new session, start with `research list <topic>`.

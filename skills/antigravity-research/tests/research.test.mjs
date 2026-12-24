@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -49,17 +49,20 @@ const { search, confirm, linked } = await import('../scripts/europepmc.mjs');
 function sandbox(t) {
   const root = mkdtempSync(join(tmpdir(), 'research-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const run = (args, env = {}) => new Promise((done) => execFile(process.execPath, [here('../scripts/research.mjs'), ...args], {
-    cwd: root, encoding: 'utf8', env: { ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('../../antigravity-delegate/tests/fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'), ...env },
+  const run = (args, env = {}, cwd = root) => new Promise((done) => execFile(process.execPath, [here('../scripts/research.mjs'), ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('../../antigravity-delegate/tests/fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'), ...env },
   }, (error, out, err) => {
     let json; try { json = JSON.parse(out); } catch { /* a table or an error */ }
     done({ code: error?.code ?? 0, out, err, json });
   }));
   const file = (name, content) => { writeFileSync(join(root, name), typeof content === 'string' ? content : JSON.stringify(content)); return name; };
   const state = () => JSON.parse(readFileSync(join(root, 'research', 'a', 'review.json'), 'utf8'));
-  const start = () => run(['start', 'a', '--question', file('q.json', { population: 'adults' })]);
+  const start = () => run(['start', 'a', '--anywhere', '--question', file('q.json', { population: 'adults' })]); // the sandbox is a temporary folder
   const screen = (decisions) => run(['screen', 'a', '--decisions', file('d.json', decisions)]);
-  return { root, run, file, state, start, screen };
+  // Includes these and excludes every other record, as fetch wants a decision on all of them.
+  const decide = (...ids) => screen(Object.keys(state().records).map((id) => (ids.includes(id) ? { id, include: true } : { id, include: false, reason: `other population: ${id}` })));
+  const edit = (change) => { const s = state(); change(s); writeFileSync(join(root, 'research', 'a', 'review.json'), JSON.stringify(s)); };
+  return { root, run, file, state, start, screen, decide, edit };
 }
 
 async function filled(t) {
@@ -72,7 +75,7 @@ async function filled(t) {
 test('start: topic is checked, quota table printed, nothing overwritten', async (t) => {
   const s = sandbox(t);
   const q = s.file('q.json', { population: 'adults' });
-  for (const bad of ['../x', 'A', '-a', 'a/b']) assert.equal((await s.run(['start', bad, '--question', q])).code, 1, bad);
+  for (const bad of ['../x', 'A', '-a', 'a/b']) assert.equal((await s.run(['start', bad, '--anywhere', '--question', q])).code, 1, bad);
   const first = await s.start();
   assert.equal(first.code, 0, first.err);
   assert.match(first.out, /^\| Quota \| Before \| Resets \|/);
@@ -88,7 +91,7 @@ test('start: topic is checked, quota table printed, nothing overwritten', async 
 
 test('start works without agy', async (t) => {
   const s = sandbox(t);
-  const r = await s.run(['start', 'a', '--question', s.file('q.json', {})], { AGY_CMD: '["no-such-agy-here"]' });
+  const r = await s.run(['start', 'a', '--anywhere', '--question', s.file('q.json', {})], { AGY_CMD: '["no-such-agy-here"]' });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /quota unavailable/);
   assert.equal(s.state().quotaBefore, null);
@@ -153,13 +156,111 @@ test('cited: references and citing papers, filtered by title before lookup', asy
   assert.equal((await s.run(['cited', 'a', '--paper', 'MED-0', '--match', 'x'])).code, 1);
 });
 
-test('list: two reports of one trial are a possible group, not merged', async (t) => {
+test('list: compact text, trials first, newest first, filters and one paper in full', async (t) => {
   const s = await filled(t);
-  const list = (await s.run(['list', 'a'])).json;
-  assert.equal(list.records.length, 6);
-  assert.deepEqual(list.sameTrial, [{ trialId: 'NCT03171311', ids: [PAYWALLED, SECOND] }]);
-  assert.deepEqual(list.records.find((r) => r.id === RETRACTED).flags, ['retracted', 'open access']);
-  assert.deepEqual(list.records.find((r) => r.id === BARE).flags, ['no abstract']);
+  s.edit((state) => {
+    for (const r of Object.values(state.records)) Object.assign(r, { pubTypes: ['Journal Article'], title: `T ${r.id}`, year: '2020' });
+    const set = (id, change) => Object.assign(state.records[id], change);
+    set(OPEN, { pubTypes: ['Randomized Controlled Trial'], year: '2019', group: 'ESOPEC' });
+    set(PAYWALLED, { title: 'A randomised comparison', year: '2024' });
+    set(SECOND, { pubTypes: ['Clinical Trial, Phase III'], year: '2022' });
+    set(RETRACTED, { title: 'A meta-analysis of randomized trials', year: '2018' });
+    set(PREPRINT, { pubTypes: ['Systematic Review'], year: '2025' });
+    set(BARE, { title: 'A non-randomised cohort', year: '2026' });
+  });
+  await s.screen([{ id: OPEN, include: true }]);
+  const r = await s.run(['list', 'a']);
+  assert.equal(r.code, 0, r.err);
+  const lines = r.out.trim().split('\n');
+  assert.equal(lines[0], '6 records: 5 candidate, 1 included, 0 excluded');
+  assert.deepEqual(lines.slice(1, 7).map((l) => l.split(' | ')[0]), [PAYWALLED, SECOND, OPEN, RETRACTED, BARE, PREPRINT]);
+  assert.equal(lines[3], `${OPEN} | 2019 | RCT | open access | ESOPEC | included | T ${OPEN}`);
+  assert.match(lines[4], /\| META \| retracted, open access \|/);
+  assert.match(lines[5], /\| 2026 \| no abstract \| candidate \|/);
+  assert.match(lines[6], /\| REVIEW \| preprint/);
+  assert.equal(lines.at(-1), `same trial NCT03171311: ${PAYWALLED}, ${SECOND}`);
+  const some = (await s.run(['list', 'a', '--status', 'included'])).out;
+  assert.ok(some.includes(OPEN) && !some.includes(`${BARE} |`), some);
+  assert.equal((await s.run(['list', 'a', '--status', 'maybe'])).code, 1);
+  const one = (await s.run(['list', 'a', '--paper', PAYWALLED])).out;
+  assert.ok(one.includes(s.state().records[PAYWALLED].abstract) && one.includes('NCT03171311'), one);
+});
+
+test('screen: a shared reason cannot exclude a randomised trial', async (t) => {
+  const s = await filled(t);
+  s.edit((state) => {
+    for (let i = 0; i < 12; i++) state.records[`MED-${i}`] = { ...state.records[BARE], id: `MED-${i}`, title: `Trial ${i} title`, pubTypes: ['Randomized Controlled Trial'] };
+    state.records[BARE].pubTypes = [];
+  });
+  const out = (id, reason = 'single arm') => ({ id, include: false, reason });
+  // Five may share a reason; a sixth paper, in a later file and spelled differently, may not.
+  assert.equal((await s.screen([0, 1, 2, 3, 4].map((i) => out(`MED-${i}`)))).code, 0);
+  const sixth = await s.screen([out(BARE, ' Single  ARM')]);
+  assert.equal(sixth.code, 1);
+  assert.match(sixth.err, /nothing saved: 5 randomised trial\(s\).* 6 .*MED-0 Trial 0 title.*read the abstract.*reason of its own.*rule it breaks/i);
+  assert.equal(s.state().records[BARE].status, 'candidate');
+  const many = await s.screen(Array.from({ length: 12 }, (_, i) => out(`MED-${i}`)));
+  assert.match(many.err, /12 randomised.*MED-9 /);
+  assert.doesNotMatch(many.err, /MED-10/);
+  // Papers that are not trials may share one.
+  const others = [OPEN, PAYWALLED, SECOND, RETRACTED, PREPRINT, BARE];
+  s.edit((state) => { for (const id of others) Object.assign(state.records[id], { pubTypes: [], title: id }); });
+  const ok = await s.screen(others.map((id) => out(id, 'no surgery')));
+  assert.equal(ok.code, 0, ok.err);
+});
+
+test('screen: a reason must name a rule', async (t) => {
+  const s = await filled(t);
+  for (const reason of ['', 'Not directly relevant / lower priority for quick review', 'low priority', 'less  relevant', 'for this quick review']) {
+    const r = await s.screen([{ id: BARE, include: false, reason }]);
+    assert.equal(r.code, 1, reason);
+    assert.match(r.err, /reason.*"single arm", "not oesophageal cancer", "no surgery"/);
+  }
+  assert.equal(s.state().records[BARE].status, 'candidate');
+});
+
+test('screen: says what is still open', async (t) => {
+  const s = await filled(t);
+  await s.run(['search', 'a', '--query', 'all', '--max', '2']);
+  s.edit((state) => {
+    state.searches.push({ query: 'websearch: q', hits: 3, taken: 1, also_seen: ['bifurcation', 'NEOTRIAL'] });
+    state.searches.push({ query: 'references and citations of x', hits: 9, taken: 1 });
+  });
+  const r = await s.screen([{ id: BARE, include: false, reason: 'no surgery' }]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.open.undecided, 5);
+  assert.deepEqual(r.json.open.cutOff, [{ query: 'all', hits: 6, taken: 2 }]);
+  assert.match(r.json.open.toSeeTheRest, /--max up to 500.*narrow/);
+  assert.deepEqual(r.json.open.alsoSeenNotFound, ['NEOTRIAL']);
+  await s.run(['search', 'a', '--query', 'all']);
+  assert.equal((await s.screen([])).json.open.cutOff, undefined);
+});
+
+test('fetch: refuses while a record has no decision', async (t) => {
+  const s = await filled(t);
+  await s.screen([{ id: OPEN, include: true }]);
+  for (const args of [['fetch', 'a'], ['fetch', 'a', '--paper', OPEN, '--file', s.file('mine.txt', 'Mine.')]]) {
+    const r = await s.run(args);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /5 record\(s\) have no decision/);
+  }
+  assert.equal(s.state().records[OPEN].text, null);
+});
+
+test('start: prints the review folder and refuses a temporary one', async (t) => {
+  const s = sandbox(t);
+  const q = s.file('q.json', {});
+  const refused = await s.run(['start', 'a', '--question', q]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /temporary folder.*project folder/);
+  assert.ok(!existsSync(join(s.root, 'research')));
+  const forced = await s.run(['start', 'a', '--question', q, '--anywhere']);
+  assert.ok(forced.out.includes(join('research', 'a')) && forced.out.includes(basename(s.root)), forced.out);
+  const project = mkdtempSync(here('project-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const fine = await s.run(['start', 'a', '--question', join(s.root, q)], {}, project);
+  assert.equal(fine.code, 0, fine.err);
+  assert.ok(fine.out.includes(join(basename(project), 'research', 'a')), fine.out);
 });
 
 test('screen: any rejection saves nothing', async (t) => {
@@ -190,7 +291,7 @@ test('screen: any rejection saves nothing', async (t) => {
 
 test('fetch: full, abstract, none; a failed download is retried and not called abstract-only', async (t) => {
   const s = await filled(t);
-  await s.screen([OPEN, PAYWALLED, BARE].map((id) => ({ id, include: true })));
+  await s.decide(OPEN, PAYWALLED, BARE);
   const paper = (id) => join(s.root, 'research', 'a', 'papers', `${id}.txt`);
   broken.add('/PMC9508991/fullTextXML');
   seen.length = 0;
@@ -218,8 +319,9 @@ test('fetch: full, abstract, none; a failed download is retried and not called a
 test('fetch --file: a supplied paper is stored and never overwritten', async (t) => {
   const s = await filled(t);
   const mine = s.file('mine.txt', 'Full paper the owner bought.');
+  await s.decide();
   assert.equal((await s.run(['fetch', 'a', '--paper', PAYWALLED, '--file', mine])).code, 1); // not included yet
-  await s.screen([{ id: PAYWALLED, include: true }]);
+  await s.decide(PAYWALLED);
   assert.equal((await s.run(['fetch', 'a', '--paper', PAYWALLED, '--file', s.file('x.docx', 'x')])).code, 1);
   assert.equal((await s.run(['fetch', 'a', '--paper', PAYWALLED])).code, 1);
   const r = await s.run(['fetch', 'a', '--paper', PAYWALLED, '--file', mine]);
@@ -241,7 +343,7 @@ test('a 500 is retried twice, then reported with its address; help lists every c
 
 test('fetch: without an article body it is abstract-only, never full', async (t) => {
   const s = await filled(t);
-  await s.screen([{ id: OPEN, include: true }]);
+  await s.decide(OPEN);
   t.after(() => replies.clear());
   for (const reply of [
     '<article><front><article-meta><title-group><article-title>T</article-title></title-group><abstract><p>A</p></abstract></article-meta></front></article>',
@@ -258,7 +360,7 @@ test('fetch: without an article body it is abstract-only, never full', async (t)
 
 test('fetch: tables that are only images are counted and shown', async (t) => {
   const s = await filled(t);
-  await s.screen([{ id: OPEN, include: true }]);
+  await s.decide(OPEN);
   t.after(() => replies.clear());
   const image = '<table-wrap id="T1"><label>Table 1.</label><graphic/></table-wrap>';
   replies.set('/PMC9508991/fullTextXML', `<article><body><p>Text</p>${image}<table-wrap><table><tr><td>1</td></tr></table><table-wrap-foot/></table-wrap>${image}</body></article>`);
@@ -268,7 +370,7 @@ test('fetch: tables that are only images are counted and shown', async (t) => {
   assert.equal(s.state().records[OPEN].imageTables, 2);
   assert.equal(s.state().records[PAYWALLED].imageTables, 0);
   assert.deepEqual((await s.run(['fetch', 'a'])).json.missingTables, missing);
-  assert.ok((await s.run(['list', 'a'])).json.records[0].flags.includes('image tables: 2'));
+  assert.match((await s.run(['list', 'a'])).out, /image tables: 2/);
 });
 
 test('confirm: look-alike titles are not the paper', async (t) => {
@@ -302,12 +404,12 @@ test('a title note is flagged and survives a new search', async (t) => {
   state.records[OPEN].titleNote = 'asked for: X';
   writeFileSync(join(s.root, 'research', 'a', 'review.json'), JSON.stringify(state));
   await s.run(['search', 'a', '--query', 'all']);
-  assert.ok((await s.run(['list', 'a'])).json.records[0].flags.includes('asked for: X'));
+  assert.match((await s.run(['list', 'a'])).out, /asked for: X/);
 });
 
 test('fetch: a supplied file that is gone is reported, not relabelled', async (t) => {
   const s = await filled(t);
-  await s.screen([{ id: OPEN, include: true }]);
+  await s.decide(OPEN);
   await s.run(['fetch', 'a', '--paper', OPEN, '--file', s.file('mine.txt', 'Mine.')]);
   rmSync(join(s.root, 'research', 'a', 'papers', `${OPEN}.txt`));
   const r = await s.run(['fetch', 'a']);
@@ -367,7 +469,7 @@ test('search, cited and fetch keep what another command saved during their waits
   assert.equal(s.state().marker, 'during cited');
 
   meanwhile.clear();
-  await s.screen([{ id: OPEN, include: true }]);
+  await s.decide(OPEN);
   during('/PMC9508991/fullTextXML', (state) => { state.marker = 'during fetch'; state.records[OPEN].titleNote = 'kept'; });
   assert.equal((await s.run(['fetch', 'a'])).code, 0);
   assert.deepEqual([s.state().marker, s.state().records[OPEN].titleNote, s.state().records[OPEN].text], ['during fetch', 'kept', 'full']);
@@ -382,7 +484,7 @@ test('search, cited and fetch keep what another command saved during their waits
 
 test('fetch --file: a different file drops the old extract, the same file keeps it', async (t) => {
   const s = await filled(t);
-  await s.screen([{ id: OPEN, include: true }]);
+  await s.decide(OPEN);
   const form = join(s.root, 'research', 'a', 'extract', `${OPEN}.json`);
   mkdirSync(join(s.root, 'research', 'a', 'extract'));
   const attach = (text) => s.run(['fetch', 'a', '--paper', OPEN, '--file', s.file('mine.txt', text)]);
