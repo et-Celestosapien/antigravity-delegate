@@ -1,0 +1,18 @@
+{
+  "name": "antigravity-delegate-lite",
+  "displayName": "Antigravity Delegate Lite",
+  "version": "0.1.0",
+  "description": "Claude plans, tests and reviews while the Antigravity CLI (agy) writes the code in a separate git worktree. Instructions only: no scripts and no hooks.",
+  "author": {
+    "name": "et-Celestosapien",
+    "url": "https://github.com/et-Celestosapien"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/et-Celestosapien/antigravity-delegate/tree/main/directory/antigravity-delegate-lite",
+  "repository": "https://github.com/et-Celestosapien/antigravity-delegate",
+  "documentationUrl": "https://github.com/et-Celestosapien/antigravity-delegate/blob/main/directory/antigravity-delegate-lite/README.md",
+  "supportUrl": "https://github.com/et-Celestosapien/antigravity-delegate/issues",
+  "privacyPolicyUrl": "https://github.com/et-Celestosapien/antigravity-delegate/blob/main/directory/antigravity-delegate-lite/PRIVACY.md",
+  "icon": "./.claude-plugin/icon.png",
+  "keywords": ["antigravity", "agy", "gemini", "delegation", "worktree", "code-review"]
+}
