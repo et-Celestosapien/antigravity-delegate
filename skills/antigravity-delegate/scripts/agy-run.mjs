@@ -84,14 +84,20 @@ export function workerCap(quota) {
   return Math.min(five >= 0.6 ? 3 : five >= 0.3 ? 2 : 1, week >= 0.4 ? 3 : week >= 0.15 ? 2 : 1);
 }
 
+const names = (out) => out.split('\0').filter(Boolean);
+
+// Uncommitted files, without the ones the launcher put there and test caches.
+function uncommitted(run) {
+  const own = [...run.links, ...run.copies];
+  return names(git(run.worktree, 'status', '--porcelain', '-z', '-uall', '--no-renames')).map((l) => l.slice(3))
+    .filter((f) => !JUNK.test(f) && !own.some((o) => `${f}/`.startsWith(`${o}/`)));
+}
+
 function changedFiles(run) {
-  const own = new Set([...run.links, ...run.copies]);
-  const names = (out) => out.split('\0').filter(Boolean);
-  const files = new Set([
-    ...names(git(run.worktree, 'status', '--porcelain', '-z', '-uall', '--no-renames')).map((l) => l.slice(3)),
+  return [...new Set([
+    ...uncommitted(run),
     ...names(git(run.worktree, 'diff', '--name-only', '--no-renames', '-z', run.base, 'HEAD')),
-  ]);
-  return [...files].filter((f) => !own.has(f.replace(/\/$/, '')) && !JUNK.test(f)).sort();
+  ])].sort();
 }
 
 function countLines(run, files) {
@@ -270,9 +276,7 @@ function finish(id, o) {
   if (!['accepted', 'taken-over', 'rejected'].includes(o.outcome)) fail('--outcome must be accepted, taken-over or rejected');
   const keep = o.outcome !== 'rejected';
   if (existsSync(run.worktree)) {
-    const own = new Set([...run.links, ...run.copies]);
-    const dirty = git(run.worktree, 'status', '--porcelain', '-z', '-uall', '--no-renames').split('\0').filter(Boolean)
-      .map((l) => l.slice(3)).filter((f) => !own.has(f.replace(/\/$/, '')) && !JUNK.test(f));
+    const dirty = uncommitted(run);
     if (keep && dirty.length) fail(`uncommitted work in ${run.worktree}: ${dirty.join(', ')}. Commit it first`);
     if (keep && git(run.worktree, 'rev-parse', 'HEAD').trim() === run.base) fail(`${run.branch} has no commits to keep: commit the work, or use --outcome rejected`);
     // Remove links first: a recursive delete through a junction would empty the real folder.

@@ -102,7 +102,9 @@ describe('agy-run', { concurrency: 4 }, () => {
     mkdirSync(join(s.repo, 'deps'));
     writeFileSync(join(s.repo, 'deps/real.txt'), 'keep');
     writeFileSync(join(s.repo, '.env'), 'A=1');
-    const r = (await s.start('link', '--link', 'deps', '--copy', '.env', '--allow', 'linked.txt')).json;
+    mkdirSync(join(s.repo, 'fixtures'));
+    writeFileSync(join(s.repo, 'fixtures/f.txt'), 'x');
+    const r = (await s.start('link', '--link', 'deps', '--copy', '.env', '--copy', 'fixtures/', '--allow', 'linked.txt')).json;
     assert.equal(r.verdict, 'review');
     assert.deepEqual(r.files, ['linked.txt', 'src/add.js']);
     assert.equal(readFileSync(join(s.tree, 'linked.txt'), 'utf8'), 'true');

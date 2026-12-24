@@ -33,6 +33,9 @@ Ask for the work as you normally would. With automatic use on, you do not need t
 4. **Fix.** Up to two follow-ups to the same worker, then Claude takes over.
 5. **Review.** Claude reads the whole diff and commits to a branch `agy/<id>`. Merging and pushing wait for you.
 
+## What to expect
+In two test sessions with ordinary requests (a CSV module and a command line tool, 236 and 419 lines with tests), Claude delegated both unasked. The worker's code passed its tests first time, and Claude still found and fixed a real mistake in each while reviewing. For the CSV module, Claude wrote 23% less output than when it did the same task alone, at about the same cost, and took 160 seconds instead of 90. So the gain on small features is modest; expect more from larger work and from running pieces in parallel, which has not been measured.
+
 ## Models update themselves
 When a delegation starts and the last check is over a day old, the launcher asks `agy models` what is available and reads prices and coding scores (Artificial Analysis indexes) from [OpenRouter's public model list](https://openrouter.ai/api/v1/models). No key is needed, nothing about you or your code is sent, and an idle machine makes no requests. It then picks a model for hard, normal and mechanical work. A new model must score clearly higher to take over, unscored models are never picked, and your own track record can rule a model out. Rules: [`routing.md`](skills/antigravity-delegate/references/routing.md).
 
