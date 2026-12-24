@@ -1,4 +1,4 @@
-# antigravity-research: design (awaiting approval)
+# antigravity-research: design (approved 2026-12-25)
 
 **Why.** The reading skill (`antigravity-digest`) only handles PDFs the owner already has. The owner, who works on clinical questions, wants to ask one and get structured, sourced evidence, with Antigravity doing the heavy searching and reading and Claude doing the judging.
 
