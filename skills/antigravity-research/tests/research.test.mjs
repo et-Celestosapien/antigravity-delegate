@@ -17,11 +17,13 @@ const words = (s) => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 // Stand-in for Europe PMC. A plain query returns the records whose ids it names, or all of them for "all".
 const seen = [];
 const broken = new Set(); // paths that answer 500
+const replies = new Map(); // paths that answer 200 with this instead
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   seen.push(decodeURIComponent(req.url.replaceAll('+', ' ')));
   const send = (body, status = 200) => { res.writeHead(status); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
   if (broken.has(url.pathname)) return send('boom', 500);
+  if (replies.has(url.pathname)) return send(replies.get(url.pathname));
   if (url.pathname.endsWith('/references')) return send({ hitCount: 3, referenceList: { reference: url.searchParams.get('page') === '1' ? [...REFERENCES, { title: 'A book about coronary stents' }] : [] } });
   if (url.pathname.endsWith('/citations')) return send({ hitCount: 1, citationList: { citation: url.searchParams.get('page') === '1' ? [{ source: 'MED', id: '42805715', title: RECORDS[2].title }] : [] } });
   if (url.pathname === '/PMC9508991/fullTextXML') return send(fixture('fulltext.xml'));
@@ -40,7 +42,7 @@ await new Promise((done) => server.listen(0, '127.0.0.1', done));
 server.unref();
 process.env.EPMC_BASE = `http://127.0.0.1:${server.address().port}`;
 process.env.EPMC_WAIT = '1';
-const { search, confirm } = await import('../scripts/europepmc.mjs');
+const { search, confirm, linked } = await import('../scripts/europepmc.mjs');
 
 function sandbox(t) {
   const root = mkdtempSync(join(tmpdir(), 'research-'));
@@ -233,4 +235,96 @@ test('a 500 is retried twice, then reported with its address; help lists every c
   assert.equal(seen.length, 3);
   const help = (await sandbox(t).run([])).out;
   for (const c of ['start', 'search', 'cited', 'list', 'screen', 'fetch', '--file']) assert.ok(help.includes(c), c);
+});
+
+test('fetch: without an article body it is abstract-only, never full', async (t) => {
+  const s = await filled(t);
+  await s.screen([{ id: OPEN, include: true }]);
+  t.after(() => replies.clear());
+  for (const reply of [
+    '<article><front><article-meta><title-group><article-title>T</article-title></title-group><abstract><p>A</p></abstract></article-meta></front></article>',
+    '<article><front/><body> </body><sub-article><body><p>A reply letter</p></body></sub-article></article>',
+    '<html><body><p>Service temporarily unavailable</p></body></html>',
+  ]) {
+    replies.set('/PMC9508991/fullTextXML', reply);
+    const r = await s.run(['fetch', 'a']);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([r.json.full, r.json.abstract.map((p) => p.id)], [[], [OPEN]], reply);
+    assert.equal(s.state().records[OPEN].text, 'abstract');
+  }
+});
+
+test('fetch: tables that are only images are counted and shown', async (t) => {
+  const s = await filled(t);
+  await s.screen([{ id: OPEN, include: true }]);
+  t.after(() => replies.clear());
+  const image = '<table-wrap id="T1"><label>Table 1.</label><graphic/></table-wrap>';
+  replies.set('/PMC9508991/fullTextXML', `<article><body><p>Text</p>${image}<table-wrap><table><tr><td>1</td></tr></table><table-wrap-foot/></table-wrap>${image}</body></article>`);
+  const missing = [{ id: OPEN, link: `https://doi.org/${RECORDS[0].doi}`, imageTables: 2 }];
+  assert.deepEqual((await s.run(['fetch', 'a'])).json.missingTables, missing);
+  await s.run(['search', 'a', '--query', 'all']);
+  assert.equal(s.state().records[OPEN].imageTables, 2);
+  assert.equal(s.state().records[PAYWALLED].imageTables, 0);
+  assert.deepEqual((await s.run(['fetch', 'a'])).json.missingTables, missing);
+  assert.ok((await s.run(['list', 'a'])).json.records[0].flags.includes('image tables: 2'));
+});
+
+test('confirm: look-alike titles are not the paper', async (t) => {
+  const real = 'Dapagliflozin in patients with heart failure and reduced ejection fraction';
+  const paper = (id, title, doi) => ({ id, source: 'MED', pmid: id, title, doi });
+  const size = RECORDS.length;
+  t.after(() => RECORDS.splice(size));
+  RECORDS.push(
+    paper('1', `Erratum: ${real}.`, '10.1/erratum'),
+    paper('2', `${real}: study protocol.`),
+    paper('3', real.replace('reduced', 'preserved')),
+    ...[4, 5, 6, 7, 8].map((i) => paper(`${i}`, `${real}: part ${i}`)),
+  );
+  assert.equal(await confirm({ title: real }), null);
+  RECORDS.push(paper('9', `${real}.`, '10.1/real'));
+  assert.equal((await confirm({ title: real })).id, 'MED-9'); // ninth in the results
+  const near = await confirm({ title: real, doi: '10.1/erratum' });
+  assert.deepEqual([near.id, near.titleNote], ['MED-1', `asked for: ${real}`]);
+  assert.equal((await confirm({ title: real, doi: '10.1/real' })).titleNote, undefined);
+  RECORDS.splice(size);
+  RECORDS.push(paper('10', `RETRACTED: ${real}`, '10.1/gone'));
+  for (const ask of [{ title: real }, { title: real, doi: '10.1/gone' }]) {
+    const found = await confirm(ask);
+    assert.deepEqual([found?.id, found?.titleNote], ['MED-10', undefined]);
+  }
+});
+
+test('a title note is flagged and survives a new search', async (t) => {
+  const s = await filled(t);
+  const state = s.state();
+  state.records[OPEN].titleNote = 'asked for: X';
+  writeFileSync(join(s.root, 'research', 'a', 'review.json'), JSON.stringify(state));
+  await s.run(['search', 'a', '--query', 'all']);
+  assert.ok((await s.run(['list', 'a'])).json.records[0].flags.includes('asked for: X'));
+});
+
+test('fetch: a supplied file that is gone is reported, not relabelled', async (t) => {
+  const s = await filled(t);
+  await s.screen([{ id: OPEN, include: true }]);
+  await s.run(['fetch', 'a', '--paper', OPEN, '--file', s.file('mine.txt', 'Mine.')]);
+  rmSync(join(s.root, 'research', 'a', 'papers', `${OPEN}.txt`));
+  const r = await s.run(['fetch', 'a']);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.failed, [{ id: OPEN, error: 'supplied file is missing, give it again' }]);
+  assert.equal(s.state().records[OPEN].text, 'pdf');
+});
+
+test('a reply without a hit count is an error, not no hits', async (t) => {
+  t.after(() => replies.clear());
+  replies.set('/search', { errCode: 1 });
+  await assert.rejects(search('all', 5), /hit count.*\/search\?/);
+  replies.set('/MED/37634149/references', {});
+  await assert.rejects(linked({ id: PAYWALLED }), /hit count.*references/);
+});
+
+test('cited: matched references the lookup does not return are counted', async (t) => {
+  const s = await filled(t);
+  const r = await s.run(['cited', 'a', '--paper', PAYWALLED, '--match', 'lesion,bifurcation']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json.taken, r.json.notFound], [1, 2]);
 });

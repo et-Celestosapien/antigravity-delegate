@@ -60,7 +60,7 @@ function add(review, records, foundBy) {
   for (const record of records) {
     const old = review.records[record.id];
     if (!old) added++;
-    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text } : record;
+    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, titleNote: record.titleNote ?? old.titleNote } : record;
     if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
     if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
     review.records[record.id] = next;
@@ -87,18 +87,20 @@ async function cited(topic, o) {
   const paper = known(review, o.paper);
   const wanted = (o.match ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
   if (!wanted.length) fail('--match <words> is required');
+  const matched = new Set();
   let listed = 0; let noId = 0; let titleNotMatched = 0;
   const records = await linked(paper, (entry) => {
     listed++;
     if (!entry.id) { noId++; return false; }
     const matches = wanted.some((w) => entry.title.toLowerCase().includes(w));
-    if (!matches) titleNotMatched++;
+    if (matches) matched.add(`${entry.source}-${entry.id}`); else titleNotMatched++;
     return matches;
   });
+  for (const r of records) matched.delete(r.id);
   const added = add(review, records, `cited: ${paper.id}`);
   review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
   save(review);
-  return { listed, noId, titleNotMatched, taken: records.length, added };
+  return { listed, noId, titleNotMatched, notFound: matched.size, taken: records.length, added };
 }
 
 function list(topic) {
@@ -108,7 +110,7 @@ function list(topic) {
   return {
     records: records.map((r) => ({
       id: r.id, status: r.status, year: r.year, title: r.title, journal: r.journal, pubTypes: r.pubTypes,
-      flags: [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract'].filter(Boolean),
+      flags: [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean),
       ...(r.trialIds.length ? { trialIds: r.trialIds } : {}), ...(r.group ? { group: r.group } : {}), ...(r.reason ? { reason: r.reason } : {}),
     })),
     // Possibly the same patients: Claude judges, nothing is merged here.
@@ -137,6 +139,15 @@ function screen(topic, o) {
   return { decided: decisions.length, included: count };
 }
 
+// The readable body of a full-text reply, or null when it has none (front matter only, or not an article at all).
+function article(xml) {
+  const main = xml?.replace(/<(sub-article|response)\b[\s\S]*<\/\1>/g, '');
+  const body = /<article[\s>]/.test(main) && main.match(/<body[\s>][\s\S]*<\/body>/)?.[0];
+  if (!body || !paperText(body).trim()) return null;
+  const tables = main.match(/<table-wrap[\s>][\s\S]*?<\/table-wrap>/g) ?? [];
+  return { text: paperText(xml), imageTables: tables.filter((t) => !/<(?:\w+:)?table[\s>]/.test(t)).length };
+}
+
 async function fetchPapers(topic, o) {
   const review = load(topic);
   const dir = join(folder(topic), 'papers');
@@ -152,30 +163,33 @@ async function fetchPapers(topic, o) {
     const text = type === '.pdf' ? pdfText(o.file) : readFileSync(o.file, 'utf8');
     if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
     writeFileSync(file(record), text);
-    record.text = 'pdf';
+    Object.assign(record, { text: 'pdf', imageTables: 0 });
     save(review);
     return { stored: record.id, characters: text.length };
   }
 
-  const done = { full: [], abstract: [], none: [], pdf: [], failed: [] };
+  const done = { full: [], abstract: [], none: [], pdf: [], missingTables: [], failed: [] };
+  const report = (r, link) => {
+    done[r.text].push(r.text === 'abstract' || r.text === 'none' ? { id: r.id, link } : r.id);
+    if (r.imageTables) done.missingTables.push({ id: r.id, link, imageTables: r.imageTables });
+  };
   for (const r of Object.values(review.records).filter((x) => x.status === 'included')) {
     const link = r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`;
-    if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { done[r.text].push(r.id); continue; }
-    let body = null;
+    if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { report(r, link); continue; }
+    if (r.text === 'pdf') { done.failed.push({ id: r.id, error: 'supplied file is missing, give it again' }); continue; }
+    let full = null;
     if (r.openAccess) {
       try {
-        const xml = await fullText(r.pmcid);
-        body = xml && paperText(xml);
-        if (xml !== null && !body) fail(`no readable text for ${r.pmcid}`);
-      } catch (error) { done.failed.push({ id: r.id, error: error.message }); continue; }
+        full = article(await fullText(r.pmcid));
+      } catch (error) { done.failed.push({ id: r.id, error: `run fetch again: ${error.message}` }); continue; }
     }
-    r.text = body ? 'full' : r.abstract ? 'abstract' : 'none';
-    if (r.text !== 'none') writeFileSync(file(r), body ?? `${r.title}\n${r.abstract}`);
-    done[r.text].push(r.text === 'full' ? r.id : { id: r.id, link });
+    Object.assign(r, { text: full ? 'full' : r.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
+    if (r.text !== 'none') writeFileSync(file(r), full?.text ?? `${r.title}\n${r.abstract}`);
+    report(r, link);
     save(review);
   }
   if (done.failed.length) {
-    console.error(`research: ${done.failed.length} download(s) failed, run fetch again: ${done.failed[0].error}`);
+    console.error(`research: ${done.failed.length} paper(s) failed, ${done.failed[0].id}: ${done.failed[0].error}`);
     process.exitCode = 1;
   }
   return done;

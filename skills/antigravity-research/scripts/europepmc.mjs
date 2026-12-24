@@ -36,8 +36,16 @@ function toRecord(r) {
     openAccess: r.isOpenAccess === 'Y' && r.inEPMC === 'Y' && /^PMC\d+$/.test(r.pmcid),
     retracted: pubTypes.includes('Retracted Publication'), preprint: r.source === 'PPR',
     trialIds: [...new Set(`${title} ${abstract}`.match(/\b(?:NCT|ISRCTN)\d{8}\b/g))],
+    imageTables: 0,
     foundBy: [], status: 'candidate', reason: '', group: '', text: null,
   };
+}
+
+// A reply that is not a result list must not read as "nothing found".
+async function getList(path) {
+  const reply = JSON.parse(await get(path));
+  if (typeof reply.hitCount !== 'number') throw new Error(`no hit count in the reply from ${BASE}${path}`);
+  return reply;
 }
 
 // The id becomes a file name, so anything unexpected is dropped.
@@ -48,9 +56,9 @@ export async function search(query, max) {
   let hits = 0;
   for (let cursor = '*'; records.length < max; ) {
     const params = new URLSearchParams({ query, format: 'json', resultType: 'core', pageSize: Math.min(100, max - records.length), cursorMark: cursor });
-    const reply = JSON.parse(await get(`/search?${params}`));
+    const reply = await getList(`/search?${params}`);
     const page = reply.resultList?.result ?? [];
-    hits = reply.hitCount ?? 0;
+    hits = reply.hitCount;
     records.push(...page.filter(safe).map(toRecord));
     if (!page.length || !reply.nextCursorMark || reply.nextCursorMark === cursor) break;
     cursor = reply.nextCursorMark;
@@ -59,10 +67,12 @@ export async function search(query, max) {
 }
 
 const quoted = (s) => `"${String(s).replace(/[\\"]/g, '\\$&')}"`;
-const words = (s) => new Set(s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu));
+const words = (s) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+// A retraction notice added in front of a title does not make it another paper.
+const exactTitle = (asked, found) => words(asked).join(' ') === words(found.replace(/^\W*retracted(?: article)?\W*:\s*/i, '')).join(' ');
 
 function sameTitle(a, b) {
-  const [x, y] = [words(a), words(b)];
+  const [x, y] = [new Set(words(a)), new Set(words(b))];
   return [...x].filter((w) => y.has(w)).length >= 0.8 * Math.max(x.size, y.size, 1);
 }
 
@@ -73,11 +83,17 @@ export async function confirm({ title, doi, pmid }) {
   const queries = [id && `DOI:${quoted(id)}`, /^\d+$/.test(pmid) && `EXT_ID:${pmid} AND SRC:MED`].filter(Boolean);
   for (const query of queries) {
     const { records } = await search(query, 5);
-    if (records.length) return records.find((r) => !name || sameTitle(name, r.title)) ?? null;
+    if (!records.length) continue;
+    if (!name) return records[0];
+    const exact = records.find((r) => exactTitle(name, r.title));
+    if (exact) return exact;
+    const near = records.find((r) => sameTitle(name, r.title));
+    return near ? { ...near, titleNote: `asked for: ${name}` } : null;
   }
   if (!name) return null;
-  const { records } = await search(`TITLE:${quoted(name)}`, 5);
-  return records.find((r) => sameTitle(name, r.title)) ?? null;
+  // With no identifier, only the same words in the same order will do: errata and protocols are near misses.
+  const { records } = await search(`TITLE:${quoted(name)}`, 100);
+  return records.find((r) => exactTitle(name, r.title)) ?? null;
 }
 
 // Reference and citation lists carry little more than a title, so keep() chooses which entries are looked up in full.
@@ -86,7 +102,7 @@ export async function linked(record, keep = () => true) {
   const wanted = new Set();
   for (const kind of ['reference', 'citation']) {
     for (let page = 1, got = 0; ; page++) {
-      const reply = JSON.parse(await get(`/${source}/${rest.join('-')}/${kind}s?format=json&page=${page}&pageSize=1000`));
+      const reply = await getList(`/${source}/${rest.join('-')}/${kind}s?format=json&page=${page}&pageSize=1000`);
       const entries = reply[`${kind}List`]?.[kind] ?? [];
       for (const e of entries) {
         const entry = { ...e, title: line(e.title) };
