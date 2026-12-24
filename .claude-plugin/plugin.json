@@ -1,7 +1,7 @@
 {
   "name": "antigravity-delegate",
   "displayName": "Antigravity Delegate",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Claude plans and reviews while the Antigravity CLI (agy) writes the code in isolated git worktrees. One launcher handles permissions, tests and model choice (refreshed daily from public benchmarks), with opt-in automatic delegation in every project. Also delegates PDF reading with verified digests.",
   "author": {
     "name": "et-Celestosapien",
