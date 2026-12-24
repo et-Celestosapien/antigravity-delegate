@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+// Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
+import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
+import { fullText, linked, search } from './europepmc.mjs';
+import { paperText } from './text.mjs';
+
+const HELP = `research start <topic> --question <file.json>
+research search <topic> --query <Europe PMC query> [--max 100]
+research cited <topic> --paper <id> --match <words>
+research list <topic>
+research screen <topic> --decisions <file.json>     [{ "id", "include", "reason", "group"? }]
+research fetch <topic>
+research fetch <topic> --paper <id> --file <path.pdf|path.txt>`;
+const MAX_INCLUDED = 30;
+
+function fail(message) { throw new Error(message); }
+const today = () => new Date().toISOString().slice(0, 10);
+const readJsonFile = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+
+function folder(topic) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(topic ?? '')) fail('topic must be lower-case letters, digits and hyphens');
+  return join('research', topic);
+}
+
+export function load(topic) {
+  const file = join(folder(topic), 'review.json');
+  if (!existsSync(file)) fail(`no review "${topic}" here: run start first`);
+  return readJsonFile(file);
+}
+
+export function save(review) {
+  const file = join(folder(review.topic), 'review.json');
+  writeFileSync(`${file}.tmp`, JSON.stringify(review, null, 2));
+  renameSync(`${file}.tmp`, file);
+}
+
+function start(topic, o) {
+  const dir = folder(topic);
+  if (!o.question) fail('--question <file> is required');
+  if (existsSync(join(dir, 'review.json'))) fail(`review "${topic}" already exists: use another topic`);
+  const question = readJsonFile(o.question);
+  const quota = readQuota();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, '.gitignore'), 'papers/\n');
+  save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} });
+  if (!quota) return 'quota unavailable';
+  return ['| Quota | Before | Resets |', '|---|---|---|',
+    ...Object.entries(quota).flatMap(([pool, windows]) => Object.entries(windows).map(([name, b]) =>
+      `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`))].join('\n');
+}
+
+// Fresh database details replace the old ones; what was decided about a paper stays.
+function add(review, records, foundBy) {
+  let added = 0;
+  for (const record of records) {
+    const old = review.records[record.id];
+    if (!old) added++;
+    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text } : record;
+    if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
+    if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
+    review.records[record.id] = next;
+  }
+  return added;
+}
+
+async function searchCommand(topic, o) {
+  const review = load(topic);
+  const max = Number(o.max ?? 100);
+  if (!o.query) fail('--query is required');
+  if (!Number.isInteger(max) || max < 1) fail('--max must be a positive whole number');
+  const { hits, records } = await search(o.query, max);
+  const added = add(review, records, `search: ${o.query}`);
+  review.searches.push({ query: o.query, date: today(), hits, taken: records.length });
+  save(review);
+  return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken` } : {}) };
+}
+
+const known = (review, id) => (Object.hasOwn(review.records, id) ? review.records[id] : fail(`unknown paper ${id}`));
+
+async function cited(topic, o) {
+  const review = load(topic);
+  const paper = known(review, o.paper);
+  const wanted = (o.match ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
+  if (!wanted.length) fail('--match <words> is required');
+  let listed = 0; let noId = 0; let titleNotMatched = 0;
+  const records = await linked(paper, (entry) => {
+    listed++;
+    if (!entry.id) { noId++; return false; }
+    const matches = wanted.some((w) => entry.title.toLowerCase().includes(w));
+    if (!matches) titleNotMatched++;
+    return matches;
+  });
+  const added = add(review, records, `cited: ${paper.id}`);
+  review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
+  save(review);
+  return { listed, noId, titleNotMatched, taken: records.length, added };
+}
+
+function list(topic) {
+  const records = Object.values(load(topic).records);
+  const trials = {};
+  for (const r of records) for (const t of r.trialIds) (trials[t] ??= []).push(r.id);
+  return {
+    records: records.map((r) => ({
+      id: r.id, status: r.status, year: r.year, title: r.title, journal: r.journal, pubTypes: r.pubTypes,
+      flags: [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract'].filter(Boolean),
+      ...(r.trialIds.length ? { trialIds: r.trialIds } : {}), ...(r.group ? { group: r.group } : {}), ...(r.reason ? { reason: r.reason } : {}),
+    })),
+    // Possibly the same patients: Claude judges, nothing is merged here.
+    sameTrial: Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trialId, ids]) => ({ trialId, ids })),
+  };
+}
+
+function screen(topic, o) {
+  const review = load(topic);
+  if (!o.decisions) fail('--decisions <file> is required');
+  const decisions = readJsonFile(o.decisions);
+  if (!Array.isArray(decisions)) fail('the decisions file must hold a list');
+  const problems = [];
+  for (const { id, include, reason, group } of decisions) {
+    const record = Object.hasOwn(review.records, id) ? review.records[id] : null;
+    if (!record) problems.push(`unknown paper ${id}`);
+    else if (typeof include !== 'boolean') problems.push(`${id}: include must be true or false`);
+    else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
+    else if (!include && !String(reason ?? '').trim()) problems.push(`${id}: an exclusion needs a reason`);
+    else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group });
+  }
+  const count = Object.values(review.records).filter((r) => r.status === 'included').length;
+  if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
+  if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
+  save(review);
+  return { decided: decisions.length, included: count };
+}
+
+async function fetchPapers(topic, o) {
+  const review = load(topic);
+  const dir = join(folder(topic), 'papers');
+  const file = (r) => join(dir, `${r.id}.txt`);
+  mkdirSync(dir, { recursive: true });
+
+  if (o.paper !== undefined || o.file !== undefined) {
+    if (!o.paper || !o.file) fail('--paper and --file go together');
+    const record = known(review, o.paper);
+    if (record.status !== 'included') fail(`${record.id} is not included: screen it first`);
+    const type = extname(o.file).toLowerCase();
+    if (type !== '.pdf' && type !== '.txt') fail('--file must be a .pdf or .txt');
+    const text = type === '.pdf' ? pdfText(o.file) : readFileSync(o.file, 'utf8');
+    if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
+    writeFileSync(file(record), text);
+    record.text = 'pdf';
+    save(review);
+    return { stored: record.id, characters: text.length };
+  }
+
+  const done = { full: [], abstract: [], none: [], pdf: [], failed: [] };
+  for (const r of Object.values(review.records).filter((x) => x.status === 'included')) {
+    const link = r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`;
+    if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { done[r.text].push(r.id); continue; }
+    let body = null;
+    if (r.openAccess) {
+      try {
+        const xml = await fullText(r.pmcid);
+        body = xml && paperText(xml);
+        if (xml !== null && !body) fail(`no readable text for ${r.pmcid}`);
+      } catch (error) { done.failed.push({ id: r.id, error: error.message }); continue; }
+    }
+    r.text = body ? 'full' : r.abstract ? 'abstract' : 'none';
+    if (r.text !== 'none') writeFileSync(file(r), body ?? `${r.title}\n${r.abstract}`);
+    done[r.text].push(r.text === 'full' ? r.id : { id: r.id, link });
+    save(review);
+  }
+  if (done.failed.length) {
+    console.error(`research: ${done.failed.length} download(s) failed, run fetch again: ${done.failed[0].error}`);
+    process.exitCode = 1;
+  }
+  return done;
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  const one = { type: 'string' };
+  try {
+    const { positionals: [command, topic], values } = parseArgs({
+      allowPositionals: true,
+      options: { question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one },
+    });
+    const commands = {
+      start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
+      list: () => list(topic), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
+    };
+    const result = Object.hasOwn(commands, command ?? '') ? await commands[command]() : HELP;
+    console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+  } catch (error) {
+    console.error(`research: ${error.message.replace(/\s*\n\s*/g, ' ')}`);
+    process.exitCode = 1;
+  }
+}

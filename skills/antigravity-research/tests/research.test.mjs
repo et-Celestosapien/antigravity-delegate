@@ -1,0 +1,236 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+const fixture = (name) => readFileSync(here(`fixtures/${name}`), 'utf8');
+const RECORDS = JSON.parse(fixture('records.json'));
+const REFERENCES = JSON.parse(fixture('references.json'));
+const [OPEN, PAYWALLED, SECOND, RETRACTED, PREPRINT, BARE] = ['MED-35971840', 'MED-37634149', 'MED-42805715', 'MED-39702045', 'PPR-PPR1400658', 'MED-33749597'];
+const words = (s) => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+
+// Stand-in for Europe PMC. A plain query returns the records whose ids it names, or all of them for "all".
+const seen = [];
+const broken = new Set(); // paths that answer 500
+const server = createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  seen.push(decodeURIComponent(req.url.replaceAll('+', ' ')));
+  const send = (body, status = 200) => { res.writeHead(status); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+  if (broken.has(url.pathname)) return send('boom', 500);
+  if (url.pathname.endsWith('/references')) return send({ hitCount: 3, referenceList: { reference: url.searchParams.get('page') === '1' ? [...REFERENCES, { title: 'A book about coronary stents' }] : [] } });
+  if (url.pathname.endsWith('/citations')) return send({ hitCount: 1, citationList: { citation: url.searchParams.get('page') === '1' ? [{ source: 'MED', id: '42805715', title: RECORDS[2].title }] : [] } });
+  if (url.pathname === '/PMC9508991/fullTextXML') return send(fixture('fulltext.xml'));
+  if (url.pathname !== '/search') return send('no', 404);
+  const q = url.searchParams.get('query');
+  let found;
+  if (q.startsWith('DOI:')) found = RECORDS.filter((r) => q === `DOI:"${r.doi}"`);
+  else if (q.startsWith('TITLE:')) found = RECORDS.filter((r) => words(q.slice(6)).every((w) => words(r.title).includes(w)));
+  else if (q.includes('EXT_ID:')) found = RECORDS.filter((r) => q.includes(`EXT_ID:${r.id} AND SRC:${r.source}`));
+  else found = q === 'all' ? RECORDS : RECORDS.filter((r) => q.split(' ').includes(r.id));
+  const from = +(url.searchParams.get('cursorMark').replace('*', '') || 0);
+  const to = from + Math.min(+url.searchParams.get('pageSize'), 4); // small pages, so the cursor is followed
+  send({ hitCount: found.length, nextCursorMark: to < found.length ? String(to) : url.searchParams.get('cursorMark'), resultList: { result: found.slice(from, to) } });
+});
+await new Promise((done) => server.listen(0, '127.0.0.1', done));
+server.unref();
+process.env.EPMC_BASE = `http://127.0.0.1:${server.address().port}`;
+process.env.EPMC_WAIT = '1';
+const { search, confirm } = await import('../scripts/europepmc.mjs');
+
+function sandbox(t) {
+  const root = mkdtempSync(join(tmpdir(), 'research-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = (args, env = {}) => new Promise((done) => execFile(process.execPath, [here('../scripts/research.mjs'), ...args], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('../../antigravity-delegate/tests/fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'), ...env },
+  }, (error, out, err) => {
+    let json; try { json = JSON.parse(out); } catch { /* a table or an error */ }
+    done({ code: error?.code ?? 0, out, err, json });
+  }));
+  const file = (name, content) => { writeFileSync(join(root, name), typeof content === 'string' ? content : JSON.stringify(content)); return name; };
+  const state = () => JSON.parse(readFileSync(join(root, 'research', 'a', 'review.json'), 'utf8'));
+  const start = () => run(['start', 'a', '--question', file('q.json', { population: 'adults' })]);
+  const screen = (decisions) => run(['screen', 'a', '--decisions', file('d.json', decisions)]);
+  return { root, run, file, state, start, screen };
+}
+
+async function filled(t) {
+  const s = sandbox(t);
+  await s.start();
+  await s.run(['search', 'a', '--query', 'all']);
+  return s;
+}
+
+test('start: topic is checked, quota table printed, nothing overwritten', async (t) => {
+  const s = sandbox(t);
+  const q = s.file('q.json', { population: 'adults' });
+  for (const bad of ['../x', 'A', '-a', 'a/b']) assert.equal((await s.run(['start', bad, '--question', q])).code, 1, bad);
+  const first = await s.start();
+  assert.equal(first.code, 0, first.err);
+  assert.match(first.out, /^\| Quota \| Before \| Resets \|/);
+  assert.match(first.out, /\| gemini weekly \| 90% \|/);
+  assert.doesNotMatch(first.out, /After/);
+  assert.equal(readFileSync(join(s.root, 'research', 'a', '.gitignore'), 'utf8'), 'papers/\n');
+  assert.deepEqual(s.state().question, { population: 'adults' });
+  assert.equal(s.state().quotaBefore.gemini.weekly.left, 0.9);
+  const again = await s.start();
+  assert.equal(again.code, 1);
+  assert.match(again.err, /^research: .*already exists.*\n$/);
+});
+
+test('start works without agy', async (t) => {
+  const s = sandbox(t);
+  const r = await s.run(['start', 'a', '--question', s.file('q.json', {})], { AGY_CMD: '["no-such-agy-here"]' });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /quota unavailable/);
+  assert.equal(s.state().quotaBefore, null);
+});
+
+test('records, and a cut-off search is never silent', async () => {
+  const { hits, records } = await search('all', 100);
+  assert.equal(hits, 6);
+  assert.equal(records.length, 6);
+  const by = Object.fromEntries(records.map((r) => [r.id, r]));
+  assert.equal(by[RETRACTED].retracted, true);
+  assert.equal(by[PREPRINT].preprint, true);
+  assert.deepEqual([by[OPEN].openAccess, by[PAYWALLED].openAccess], [true, false]);
+  assert.deepEqual(by[PAYWALLED].trialIds, ['NCT03171311']);
+  assert.doesNotMatch(by[PAYWALLED].abstract, /<h4>/);
+  assert.match(by[PAYWALLED].abstract, /^Background\n/);
+  assert.equal((await search('all', 2)).records.length, 2);
+});
+
+test('a raw "<" in an abstract is text, not a tag', async () => {
+  RECORDS.push({ id: '1', source: 'MED', title: 'T', abstractText: '<h4>Results</h4>ratio was < 0.85 or > 1.18, <i>p</i> &lt; 0.001 at 10<sup>9</sup>/L' });
+  try { assert.equal((await search('1', 1)).records[0].abstract, 'Results\nratio was < 0.85 or > 1.18, p < 0.001 at 10^9/L'); }
+  finally { RECORDS.pop(); }
+});
+
+test('search: one record per paper, decisions survive, both numbers reported', async (t) => {
+  const s = await filled(t);
+  assert.equal((await s.screen([{ id: OPEN, include: true, reason: 'fits' }])).code, 0);
+  const again = await s.run(['search', 'a', '--query', `${OPEN.slice(4)} ${PAYWALLED.slice(4)}`]);
+  assert.equal(again.code, 0, again.err);
+  assert.equal(Object.keys(s.state().records).length, 6);
+  assert.equal(s.state().records[OPEN].foundBy.length, 2);
+  assert.equal(s.state().records[OPEN].status, 'included');
+  const cut = (await s.run(['search', 'a', '--query', 'all', '--max', '2'])).json;
+  assert.deepEqual([cut.hits, cut.taken], [6, 2]);
+  assert.match(cut.note, /6.*2/);
+  const logged = s.state().searches.at(-1);
+  assert.deepEqual([logged.query, logged.hits, logged.taken], ['all', 6, 2]);
+  assert.match(logged.date, /^\d{4}-\d\d-\d\d$/);
+});
+
+test('confirm: DOI, then PubMed ID, then title; a different title is refused', async () => {
+  const paper = RECORDS[1];
+  assert.equal((await confirm({ title: paper.title, doi: `https://doi.org/${paper.doi.toUpperCase()}` })).id, PAYWALLED);
+  assert.equal((await confirm({ title: paper.title, doi: '10.0/none', pmid: paper.pmid })).id, PAYWALLED);
+  assert.equal((await confirm({ title: 'oct or angiography guidance for PCI in complex bifurcation lesions' })).id, PAYWALLED);
+  assert.equal(await confirm({ title: RECORDS[0].title, doi: paper.doi, pmid: RECORDS[0].pmid }), null);
+  assert.equal(await confirm({ title: 'A trial nobody ever ran', doi: '10.0/none', pmid: '999' }), null);
+  await confirm({ title: 'He said "stop" \\ twice' });
+  assert.ok(seen.at(-1).includes('TITLE:"He said \\"stop\\" \\\\ twice"'), seen.at(-1));
+});
+
+test('cited: references and citing papers, filtered by title before lookup', async (t) => {
+  const s = await filled(t);
+  const state = s.state();
+  delete state.records[SECOND];
+  writeFileSync(join(s.root, 'research', 'a', 'review.json'), JSON.stringify(state));
+  const r = await s.run(['cited', 'a', '--paper', PAYWALLED, '--match', 'outcome,unrelated']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json.listed, r.json.noId, r.json.titleNotMatched, r.json.taken], [4, 1, 2, 1]);
+  assert.deepEqual(s.state().records[SECOND].foundBy, [`cited: ${PAYWALLED}`]);
+  assert.equal((await s.run(['cited', 'a', '--paper', 'MED-0', '--match', 'x'])).code, 1);
+});
+
+test('list: two reports of one trial are a possible group, not merged', async (t) => {
+  const s = await filled(t);
+  const list = (await s.run(['list', 'a'])).json;
+  assert.equal(list.records.length, 6);
+  assert.deepEqual(list.sameTrial, [{ trialId: 'NCT03171311', ids: [PAYWALLED, SECOND] }]);
+  assert.deepEqual(list.records.find((r) => r.id === RETRACTED).flags, ['retracted', 'open access']);
+  assert.deepEqual(list.records.find((r) => r.id === BARE).flags, ['no abstract']);
+});
+
+test('screen: any rejection saves nothing', async (t) => {
+  const s = await filled(t);
+  const state = s.state();
+  const extra = Array.from({ length: 30 }, (_, i) => `MED-${i}`);
+  for (const id of extra) state.records[id] = { ...state.records[OPEN], id };
+  writeFileSync(join(s.root, 'research', 'a', 'review.json'), JSON.stringify(state));
+  const good = { id: BARE, include: false, reason: 'no data' };
+  for (const [bad, why] of [
+    [{ id: RETRACTED, include: true }, /retracted/],
+    [{ id: 'MED-nope', include: true }, /unknown/],
+    [{ id: OPEN, include: false, reason: ' ' }, /reason/],
+  ]) {
+    const r = await s.screen([good, bad]);
+    assert.equal(r.code, 1);
+    assert.match(r.err, why);
+    assert.equal(s.state().records[BARE].status, 'candidate');
+  }
+  const over = await s.screen([...extra, OPEN].map((id) => ({ id, include: true })));
+  assert.match(over.err, /30/);
+  assert.equal(s.state().records[OPEN].status, 'candidate');
+  const ok = await s.screen([...extra.map((id) => ({ id, include: true, group: 'g' })), good]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(s.state().records['MED-0'].group, 'g');
+  assert.equal(s.state().records[BARE].reason, 'no data');
+});
+
+test('fetch: full, abstract, none; a failed download is retried and not called abstract-only', async (t) => {
+  const s = await filled(t);
+  await s.screen([OPEN, PAYWALLED, BARE].map((id) => ({ id, include: true })));
+  const paper = (id) => join(s.root, 'research', 'a', 'papers', `${id}.txt`);
+  broken.add('/PMC9508991/fullTextXML');
+  seen.length = 0;
+  const failed = await s.run(['fetch', 'a']);
+  assert.equal(failed.code, 1);
+  assert.equal(seen.filter((u) => u.includes('fullTextXML')).length, 3);
+  assert.match(failed.err, /run fetch again.*http:\/\/127\.0\.0\.1:\d+\/PMC9508991\/fullTextXML/);
+  assert.equal(failed.json.failed[0].id, OPEN);
+  assert.equal(s.state().records[OPEN].text, null);
+  assert.ok(!existsSync(paper(OPEN)));
+  assert.equal(s.state().records[PAYWALLED].text, 'abstract');
+  broken.clear();
+  const r = await s.run(['fetch', 'a']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.full, [OPEN]);
+  assert.deepEqual(r.json.abstract, [{ id: PAYWALLED, link: `https://doi.org/${RECORDS[1].doi}` }]);
+  assert.deepEqual(r.json.none.map((p) => p.id), [BARE]);
+  assert.deepEqual([OPEN, PAYWALLED, BARE].map((id) => s.state().records[id].text), ['full', 'abstract', 'none']);
+  assert.match(readFileSync(paper(OPEN), 'utf8'), /ferritin level <100 ng\/mL/);
+  assert.match(readFileSync(paper(PAYWALLED), 'utf8'), /^OCT or Angiography.*\nBackground\n/);
+  assert.ok(!existsSync(paper(BARE)));
+  assert.deepEqual(readdirSync(join(s.root, 'research', 'a')).sort(), ['.gitignore', 'papers', 'review.json']);
+});
+
+test('fetch --file: a supplied paper is stored and never overwritten', async (t) => {
+  const s = await filled(t);
+  const mine = s.file('mine.txt', 'Full paper the owner bought.');
+  assert.equal((await s.run(['fetch', 'a', '--paper', PAYWALLED, '--file', mine])).code, 1); // not included yet
+  await s.screen([{ id: PAYWALLED, include: true }]);
+  assert.equal((await s.run(['fetch', 'a', '--paper', PAYWALLED, '--file', s.file('x.docx', 'x')])).code, 1);
+  assert.equal((await s.run(['fetch', 'a', '--paper', PAYWALLED])).code, 1);
+  const r = await s.run(['fetch', 'a', '--paper', PAYWALLED, '--file', mine]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual((await s.run(['fetch', 'a'])).json.pdf, [PAYWALLED]);
+  assert.equal(s.state().records[PAYWALLED].text, 'pdf');
+  assert.equal(readFileSync(join(s.root, 'research', 'a', 'papers', `${PAYWALLED}.txt`), 'utf8'), 'Full paper the owner bought.');
+});
+
+test('a 500 is retried twice, then reported with its address; help lists every command', async (t) => {
+  broken.add('/search');
+  seen.length = 0;
+  try { await assert.rejects(search('all', 5), /500.*http:\/\/127\.0\.0\.1:\d+\/search\?query=all/); }
+  finally { broken.clear(); }
+  assert.equal(seen.length, 3);
+  const help = (await sandbox(t).run([])).out;
+  for (const c of ['start', 'search', 'cited', 'list', 'screen', 'fetch', '--file']) assert.ok(help.includes(c), c);
+});
