@@ -5,7 +5,7 @@ description: Quick evidence review of a clinical, medical or scientific question
 
 # antigravity-research: Gemini searches and extracts, scripts check, Claude judges
 
-The user does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's project folder; everything is saved in `research/<topic>/` there. Never `cd` away from it. Read command output whole, never through `head`, `tail`, `cut` or `grep`; if it was saved to a file, read all of that file. Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
+The user does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's project folder; everything is saved in `research/<topic>/` there. Never `cd` away from it. Read command output whole, never through `head`, `tail`, `cut` or `grep`, and every page of `list` (`--page`). Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
 
 On Windows run these commands with the Bash tool and single-quote `--query`: Windows PowerShell 5.1 strips the double quotes inside a query.
 

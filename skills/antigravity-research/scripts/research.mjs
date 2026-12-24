@@ -16,7 +16,7 @@ import { FORM, checkForm, extractPaper, fits, searchWeb, summary } from './worke
 const HELP = `research start <topic> --question <file.json> [--anywhere]   from the project folder; a temporary one needs --anywhere
 research search <topic> --query <Europe PMC query> [--max 100]
 research cited <topic> --paper <id> --match <words>
-research list <topic> [--status candidate|included|excluded]   one line per record, trials first
+research list <topic> [--status candidate|included|excluded] [--page N]   one line per record, trials first
 research list <topic> --paper <id>                   one record with its abstract
 research screen <topic> --decisions <file.json>     [{ "id", "include", "reason", "group"? }]; a reason names the rule broken
 research fetch <topic>                               once every record has a decision
@@ -29,6 +29,7 @@ research finish <topic>                              checks summary.md`;
 const MAX_INCLUDED = 30;
 const STATUSES = ['candidate', 'included', 'excluded'];
 const VAGUE = /low(er)?[\s-]*priority|not\s+directly\s+relevant|less\s+relevant|quick\s+review/i;
+const PAGE = 25_000; // what a tool result shows inline, with room to spare
 const SEE_REST = 'search again with --max up to 500, or narrow the query';
 
 function fail(message) { throw new Error(message); }
@@ -143,6 +144,7 @@ function typeOf({ pubTypes, title }) {
 const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
 const linkOf = (r) => (r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`);
 const row = (parts) => parts.filter(Boolean).join(' | ');
+const short = (title) => (title.length > 160 ? `${title.slice(0, 157)}...` : title);
 
 // Compact text: the whole list must be readable in one go.
 function list(topic, o) {
@@ -157,14 +159,25 @@ function list(topic, o) {
   const trials = {};
   for (const r of records) for (const t of r.trialIds) (trials[t] ??= []).push(r.id);
   const rank = (r) => ({ RCT: 0, META: 1 })[typeOf(r)] ?? 2;
-  return [
-    `${records.length} records: ${STATUSES.map((s) => `${records.filter((r) => r.status === s).length} ${s}`).join(', ')}`,
+  const counts = `${records.length} records: ${STATUSES.map((s) => `${records.filter((r) => r.status === s).length} ${s}`).join(', ')}`;
+  const lines = [
+    // Possibly the same patients: Claude judges, nothing is merged here. First, so they are not lost at the end.
+    ...Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trial, ids]) => `same trial ${trial}: ${ids.join(', ')}`),
     ...records.filter((r) => !o.status || r.status === o.status)
       .sort((a, b) => rank(a) - rank(b) || String(b.year).localeCompare(String(a.year)))
-      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, r.title])),
-    // Possibly the same patients: Claude judges, nothing is merged here.
-    ...Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trial, ids]) => `same trial ${trial}: ${ids.join(', ')}`),
-  ].join('\n');
+      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, short(r.title)])),
+  ];
+  const pages = [[]];
+  let size = 0;
+  for (const line of lines) {
+    if (size && size + line.length > PAGE - 500) { pages.push([]); size = 0; } // 500: first and last line
+    pages.at(-1).push(line);
+    size += line.length + 1;
+  }
+  const page = Number(o.page ?? 1);
+  if (!Number.isInteger(page) || page < 1 || page > pages.length) fail(`--page must be 1 to ${pages.length}`);
+  const more = page < pages.length ? [`more: list ${topic} --page ${page + 1}${o.status ? ` --status ${o.status}` : ''}`] : [];
+  return [`page ${page} of ${pages.length}, ${counts}`, ...pages[page - 1], ...more].join('\n');
 }
 
 // What a review still lacks, so that nothing cut off or only named is forgotten.
@@ -431,7 +444,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   try {
     const { positionals: [command, topic], values } = parseArgs({
       allowPositionals: true,
-      options: { question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, anywhere: { type: 'boolean' } },
+      options: { question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, anywhere: { type: 'boolean' } },
     });
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),

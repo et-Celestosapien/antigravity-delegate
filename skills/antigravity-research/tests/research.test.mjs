@@ -172,18 +172,43 @@ test('list: compact text, trials first, newest first, filters and one paper in f
   const r = await s.run(['list', 'a']);
   assert.equal(r.code, 0, r.err);
   const lines = r.out.trim().split('\n');
-  assert.equal(lines[0], '6 records: 5 candidate, 1 included, 0 excluded');
-  assert.deepEqual(lines.slice(1, 7).map((l) => l.split(' | ')[0]), [PAYWALLED, SECOND, OPEN, RETRACTED, BARE, PREPRINT]);
-  assert.equal(lines[3], `${OPEN} | 2019 | RCT | open access | ESOPEC | included | T ${OPEN}`);
-  assert.match(lines[4], /\| META \| retracted, open access \|/);
-  assert.match(lines[5], /\| 2026 \| no abstract \| candidate \|/);
-  assert.match(lines[6], /\| REVIEW \| preprint/);
-  assert.equal(lines.at(-1), `same trial NCT03171311: ${PAYWALLED}, ${SECOND}`);
+  assert.equal(lines[0], 'page 1 of 1, 6 records: 5 candidate, 1 included, 0 excluded');
+  assert.equal(lines[1], `same trial NCT03171311: ${PAYWALLED}, ${SECOND}`);
+  assert.deepEqual(lines.slice(2).map((l) => l.split(' | ')[0]), [PAYWALLED, SECOND, OPEN, RETRACTED, BARE, PREPRINT]);
+  assert.equal(lines[4], `${OPEN} | 2019 | RCT | open access | ESOPEC | included | T ${OPEN}`);
+  assert.match(lines[5], /\| META \| retracted, open access \|/);
+  assert.match(lines[6], /\| 2026 \| no abstract \| candidate \|/);
+  assert.match(lines[7], /\| REVIEW \| preprint/);
   const some = (await s.run(['list', 'a', '--status', 'included'])).out;
   assert.ok(some.includes(OPEN) && !some.includes(`${BARE} |`), some);
   assert.equal((await s.run(['list', 'a', '--status', 'maybe'])).code, 1);
   const one = (await s.run(['list', 'a', '--paper', PAYWALLED])).out;
   assert.ok(one.includes(s.state().records[PAYWALLED].abstract) && one.includes('NCT03171311'), one);
+});
+
+test('list: pages that fit, no record split, titles shortened', async (t) => {
+  const s = await filled(t);
+  s.edit((state) => {
+    for (let i = 0; i < 300; i++) state.records[`MED-${i}`] = { ...state.records[BARE], id: `MED-${i}`, title: `${i} ${'long '.repeat(60)}END`, trialIds: i < 2 ? ['NCT00000001'] : [] };
+  });
+  const first = (await s.run(['list', 'a', '--status', 'candidate'])).out;
+  const total = +first.match(/^page 1 of (\d+), 306 records/)[1];
+  assert.ok(total > 1);
+  assert.equal(first.split('\n')[1].startsWith('same trial'), true);
+  const rows = [];
+  for (let page = 1; page <= total; page++) {
+    const out = page === 1 ? first : (await s.run(['list', 'a', '--status', 'candidate', '--page', `${page}`])).out;
+    assert.ok(out.length <= 25000, `page ${page}: ${out.length}`);
+    assert.ok(out.startsWith(`page ${page} of ${total}, `), out.slice(0, 40));
+    const lines = out.trim().split('\n');
+    if (page < total) assert.equal(lines.pop(), `more: list a --page ${page + 1} --status candidate`);
+    else assert.doesNotMatch(out, /^more:/m);
+    rows.push(...lines.slice(1).filter((l) => !l.startsWith('same trial')));
+  }
+  assert.equal(new Set(rows.map((l) => l.split(' | ')[0])).size, 306);
+  assert.equal(rows.length, 306);
+  assert.ok(rows.every((l) => l.split(' | ').at(-1).length <= 160 && !l.includes('END')));
+  for (const bad of ['0', `${total + 1}`, 'x']) assert.equal((await s.run(['list', 'a', '--page', bad])).code, 1, bad);
 });
 
 test('screen: a shared reason cannot exclude a randomised trial', async (t) => {
