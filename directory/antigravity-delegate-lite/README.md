@@ -1,4 +1,4 @@
-# Antigravity Delegate Lite
+# Antigravity Delegate Lite by et-Celestosapien (Unofficial)
 
 Lets Claude plan, test and review while the **Antigravity CLI (`agy`)** writes the code. Claude writes a precise task description, a Gemini model edits files in a separate git worktree, then Claude reads the diff, runs the tests and commits to a branch for you.
 
