@@ -1,0 +1,258 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { toCsv } from '../scripts/tables.mjs';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+const PAPER_1 = 'We randomly assigned 120 patients to two groups.\nMedian survival was 49.4 months with drug and 24.0 months with placebo (hazard ratio 0.66; p<0.001).\nGrade 3 events were common in the NEO-X 2 cohort.\nThe change was -3.2 points in adults ≥65 years.';
+const PAPER_2 = 'We enrolled 300 patients in this trial.\nMedian survival was 31.5 months with surgery alone in total.';
+const fact = (value, quote) => ({ value, quote, ok: true });
+const none = fact('Not reported', '');
+const change = fact('adults ≥65 years', 'The change was -3.2 points in adults ≥65 years.');
+const form = (over = {}) => ({
+  id: 'MED-1', text: 'full', design: none, population: change, randomised: fact('120', 'randomly assigned 120 patients'), follow_up: none, funding: none,
+  arms: [{ name: 'drug', n: none, regimen: none }],
+  results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'drug vs placebo', finding: fact('49.4 vs 24.0 months, p<0.001', 'Median survival was 49.4 months with drug and 24.0 months with placebo (hazard ratio 0.66; p<0.001).') }],
+  harms: [], limitations: [], ...over,
+});
+const form2 = () => form({ id: 'MED-2', text: 'abstract', randomised: fact('300', 'We enrolled 300 patients'), arms: [], results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'surgery', finding: fact('31.5 months', 'Median survival was 31.5 months with surgery') }] });
+
+const record = (id, over = {}) => ({
+  id, pmid: id.slice(4), doi: `10.1/${id.toLowerCase()}`, title: `Trial ${'ABCDEFG'[id.slice(4) - 1]}`, authors: 'Müller A, Li B.', journal: 'J Test', year: '2021',
+  status: 'included', reason: '', group: '', text: 'full', preprint: false, retracted: false, imageTables: 0, foundBy: ['search: x'], trialIds: [], pubTypes: [], ...over,
+});
+
+function sandbox(t, { records, forms = { 'MED-1': form(), 'MED-2': form2() }, papers = { 'MED-1': PAPER_1, 'MED-2': PAPER_2 }, ...over } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'tables-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const dir = join(root, 'research', 'a');
+  for (const d of ['papers', 'extract']) mkdirSync(join(dir, d), { recursive: true });
+  const put = (path, value) => writeFileSync(join(dir, path), typeof value === 'string' ? value : JSON.stringify(value));
+  records ??= [record('MED-1'), record('MED-2', { text: 'abstract' })];
+  put('review.json', {
+    topic: 'a', question: { population: 'adults aged ≥18 years' }, unmatched: [], searches: [{ query: 'oesophagus', date: '2026-12-25', hits: 57, taken: 2 }],
+    quotaBefore: { gemini: { weekly: { left: 0.95 }, '5h': { left: 0.95 } } }, records: Object.fromEntries(records.map((r) => [r.id, r])), ...over,
+  });
+  for (const [id, f] of Object.entries(forms)) put(`extract/${id}.json`, f);
+  for (const [id, p] of Object.entries(papers)) put(`papers/${id}.txt`, p);
+  const run = (command, env = {}, args = []) => new Promise((done) => execFile(process.execPath, [here('../scripts/research.mjs'), command, 'a', ...args], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'), ...env },
+  }, (error, out, err) => done({ code: error?.code ?? 0, out, err })));
+  const read = (path) => readFileSync(join(dir, path), 'utf8');
+  const state = () => JSON.parse(read('review.json'));
+  // Data rows of a CSV as objects.
+  const csv = (path) => {
+    const [head, ...rows] = read(path).slice(1).split('\r\n').filter(Boolean).map((l) => l.slice(1, -1).split('","').map((c) => c.replaceAll('""', '"')));
+    return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+  };
+  const finish = async (summary, env) => {
+    const made = await run('tables');
+    assert.equal(made.code, 0, made.err);
+    put('summary.md', summary);
+    return run('finish', env);
+  };
+  return { root, dir, run, read, put, state, csv, finish };
+}
+
+test('toCsv: BOM, quoting, formulas guarded, negative numbers left alone', () => {
+  assert.equal(toCsv([['Müller ≥5', '=1+1', '-3.2', 'a"b']]), '\uFEFF"Müller ≥5","\'=1+1","-3.2","a""b"\r\n');
+  assert.equal(toCsv([['+1', '@x', '\tx', '\rx', '-1+cmd', '-3', null]]), '\uFEFF"\'+1","\'@x","\'\tx","\'\rx","\'-1+cmd","-3",""\r\n');
+});
+
+describe('commands', { concurrency: true }, () => {
+  test('evidence.csv: a row per result and harm, at least one per paper, labels and arms', async (t) => {
+    const harms = [{ event: 'Death', finding: fact('120', 'randomly assigned 120 patients') }];
+    const arms = [{ name: 'drug', n: fact('120', 'randomly assigned 120 patients'), regimen: { value: '7 mg', quote: 'x', ok: true } }];
+    const s = sandbox(t, {
+      records: [record('MED-1', { group: 'NCT00000001', imageTables: 2 }), record('MED-2', { text: 'abstract', preprint: true }), record('MED-3', { text: 'none' })],
+      forms: { 'MED-1': form({ harms, arms }), 'MED-2': form2() },
+    });
+    const r = await s.run('tables');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /MED-3/);
+    const rows = s.csv('evidence.csv');
+    assert.deepEqual(rows.map((x) => [x.ref, x.kind, x.main]), [['1', 'result', 'yes'], ['1', 'harm', ''], ['2', 'result', 'yes'], ['3', '', '']]);
+    assert.deepEqual([rows[0]['trial group'], rows[0].study, rows[0].year, rows[0].text, rows[0].preprint, rows[0]['missing tables']], ['NCT00000001', 'Trial A', '2021', 'full text', '', '2']);
+    assert.deepEqual([rows[2].text, rows[2].preprint], ['abstract only', 'preprint']);
+    assert.equal(rows[0].arms, 'drug: n=120; UNVERIFIED');
+    assert.deepEqual([rows[0].outcome, rows[0].finding, rows[0].checked], ['Survival', '49.4 vs 24.0 months, p<0.001', 'yes']);
+    assert.match(rows[0].quote, /hazard ratio/);
+    assert.equal(rows[3].checked, 'not extracted: no text');
+  });
+
+  test('a fact that fails is UNVERIFIED and its value is in no file, whatever the stored flag says', async (t) => {
+    const stale = fact('88.8 months', 'Median survival was 49.4 months with drug');
+    const s = sandbox(t, { forms: { 'MED-1': form({ results: [{ outcome: 'Survival', main: true, timepoint: '7 years', comparison: 'drug', finding: stale }] }), 'MED-2': form2() } });
+    const r = await s.run('tables');
+    assert.equal(r.code, 0, r.err);
+    const [row] = s.csv('evidence.csv');
+    assert.deepEqual([row.finding, row.quote, row.timepoint], ['UNVERIFIED', '', 'UNVERIFIED']);
+    assert.match(row.checked, /not in the quote/);
+    for (const f of ['evidence.csv', 'excluded.csv', 'references.md', 'search-log.md']) assert.doesNotMatch(s.read(f), /88\.8/);
+    assert.doesNotMatch(r.out, /88\.8/);
+  });
+
+  test('tables: a paper without a usable form is named and the rest is written', async (t) => {
+    const s = sandbox(t, { forms: { 'MED-1': form() } });
+    s.put('extract/MED-2.json', '{ broken');
+    const r = await s.run('tables');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /MED-2.*not valid JSON/);
+    assert.equal(s.csv('evidence.csv').length, 2);
+    assert.equal(s.read('extract/MED-2.json'), '{ broken');
+  });
+
+  test('excluded.csv, references.md and search-log.md', async (t) => {
+    const s = sandbox(t, {
+      records: [record('MED-1', { preprint: true }), record('MED-2', { text: 'abstract' }), record('MED-3', { status: 'excluded', reason: 'wrong population' }),
+        record('MED-4', { status: 'candidate', retracted: true }), record('MED-5', { status: 'candidate' }), record('MED-6', { text: 'pdf' })],
+      unmatched: [{ title: 'A ghost study', doi: '10.9/x', pmid: '', reason: 'no database record' }],
+      searches: [{ query: 'a | b', date: '2026-12-25', hits: 57, taken: 5 }, { query: 'websearch: one | two', date: '2026-12-26', hits: 3, taken: 1 }, { query: 'references and citations of MED-1, title has: x', date: '2026-12-26', hits: 9, taken: 2 }],
+    });
+    assert.equal((await s.run('tables')).code, 0);
+    assert.deepEqual(s.csv('excluded.csv').map((r) => [r.title, r.reason]), [['Trial C', 'wrong population'], ['Trial D', 'retracted'], ['A ghost study', 'no database record']]);
+    const refs = s.read('references.md');
+    assert.match(refs, /^\[1\] Müller A, Li B\. Trial A\. J Test\. 2021\. https:\/\/doi\.org\/10\.1\/med-1 PMID: 1 \(preprint\)$/m);
+    assert.match(refs, /^\[2\] .*\(abstract only\)$/m);
+    assert.match(refs, /^\[3\] .*Trial F.*\(supplied by user\)$/m);
+    assert.doesNotMatch(refs, /Trial [CDE]/);
+    const log = s.read('search-log.md');
+    assert.match(log, /\| Europe PMC \| a \\\| b \| 2026-12-25 \| 57 \| 5 \|/);
+    assert.match(log, /\| web search \| one \\\| two \| 2026-12-26 \| 3 \| 1 \|/);
+    assert.match(log, /\| reference lists \| .*\| 9 \| 2 \|/);
+    assert.match(log, /A ghost study/);
+    assert.match(log, /Found: 6\b.*Excluded: 2\b.*Included: 3\b/s);
+  });
+
+  test('reference numbers stay when tables runs again, a paper is added or one is dropped', async (t) => {
+    const s = sandbox(t, { records: [record('MED-2', { text: 'abstract' }), record('MED-3', { status: 'candidate' })] });
+    await s.run('tables');
+    const state = s.state();
+    state.records = { 'MED-1': record('MED-1'), ...state.records };
+    state.records['MED-3'].status = 'included';
+    s.put('review.json', state);
+    await s.run('tables');
+    await s.run('tables');
+    assert.deepEqual(['MED-1', 'MED-2', 'MED-3'].map((id) => s.state().records[id].ref), [2, 1, 3]);
+    assert.match(s.read('references.md'), /^\[1\] .*Trial B[\s\S]*^\[2\] .*Trial A[\s\S]*^\[3\] .*Trial C/m);
+  });
+
+  test('a refreshed database record keeps its reference number', async (t) => {
+    const server = createServer((req, res) => res.end(JSON.stringify({ hitCount: 1, resultList: { result: [{ id: '1', source: 'MED', title: 'Trial A' }] } })));
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    t.after(() => server.close());
+    const s = sandbox(t);
+    await s.run('tables');
+    const r = await s.run('search', { EPMC_BASE: `http://127.0.0.1:${server.address().port}` }, ['--query', 'x']);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(s.state().records['MED-1'].ref, 1);
+  });
+
+  const problems = (out) => out.split('\n').filter((l) => /^line \d+:/.test(l));
+
+  test('finish: a clean summary passes and prints the quota table last', async (t) => {
+    const s = sandbox(t);
+    const r = await s.finish(`# Quick evidence review: 2 drugs
+
+## Findings 2019
+
+1. In adults ≥18 years, median survival was 49.4 months with drug vs. 24.0 months with placebo (p<0.001) [1].
+2. Surgery alone gave 31.5 months (2021) [2].
+
+- 120 patients were randomised in NCT01726452 and JCOG1109 [1].
+- Grade 3 events occurred in NEO-X 2 [1].
+
+| Study | Median |
+|---|---|
+| Trial A [1] | 49.4 |
+| Trial B [2] | 31.5 |
+
+The change was -3.2 points [1]. Both used 5-FU and CD8 staining [1-2].
+From 1 search, 2 papers were found and 2 included.
+
+## References
+
+[1] Müller A. Trial A. 2021;12:345.
+`);
+    assert.deepEqual(problems(r.out), [], r.out);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /\| Quota \| Before \| After \| Used \| Resets \|/);
+    assert.match(r.out, /\| gemini weekly \| 95% \| 90% \| 5% \|/);
+    assert.match(r.out.trim().split('\n').at(-1), /^\| claude/);
+  });
+
+  test('finish: unknown citations and unsupported numbers, all at once, with line and text', async (t) => {
+    const s = sandbox(t);
+    const r = await s.finish(`# Review
+
+Survival was 99.9 months [1].
+See also [9].
+Median survival was 31.5 months [1].
+The p value was 0.001 [1] and the threshold <0.05 [1].
+The change was 3.2 points [1].
+Grade 4 toxicity was seen [1].
+Survival was
+49.4 vs. 77 months
+with drug [1].
+- 49.4 months was the median [2].
+- A median of 31.5 mo. in that arm was seen [1].
+`);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /^research: .*9 problem.*\n$/);
+    const found = problems(r.out);
+    assert.match(found[0], /^line 3: 99\.9 .*"Survival was 99\.9 months \[1\]\."/);
+    assert.match(found[1], /^line 4: \[9\] has no reference/);
+    assert.match(found[2], /^line 5: 31\.5 /);
+    assert.match(found[3], /^line 6: 0\.001, <0\.05 /);
+    assert.match(found[4], /^line 7: 3\.2 /);
+    assert.match(found[5], /^line 8: 4 /);
+    assert.match(found[6], /^line 9: 77 /);
+    assert.match(found[7], /^line 12: 49\.4 /);
+    assert.match(found[8], /^line 13: 31\.5 /);
+    assert.match(r.out, /\| Quota \| Before \| After \|/);
+  });
+
+  test('finish: rechecks the forms, so a stale ok flag supports nothing', async (t) => {
+    const s = sandbox(t, { forms: { 'MED-1': form({ follow_up: fact('61 months', 'follow-up was 61 months') }), 'MED-2': form2() } });
+    const r = await s.finish('# R\n\nFollow-up was 61 months [1].\n');
+    assert.equal(r.code, 1);
+    assert.match(problems(r.out)[0], /^line 3: 61 /);
+  });
+
+  test('finish: a paper with nothing verified cannot alone carry numbers', async (t) => {
+    const s = sandbox(t, { forms: { 'MED-1': form() } });
+    const bad = await s.finish('# R\n\nA 2021 trial of adults ≥18 reported this [2].\n');
+    assert.equal(bad.code, 1);
+    assert.match(problems(bad.out)[0], /^line 3: \[2\] .*not extracted or UNVERIFIED/);
+    s.put('summary.md', '# R\n\nTwo trials from 2021 agree [1][2].\nTrial B had no numbers [2].\n');
+    assert.equal((await s.run('finish')).code, 0);
+  });
+
+  test('finish: the review may not call itself systematic, but may cite systematic reviews', async (t) => {
+    const s = sandbox(t);
+    const bad = await s.finish('# A systematic review of drugs\n\nText.\n');
+    assert.equal(bad.code, 1);
+    assert.match(problems(bad.out)[0], /^line 1: .*systematic/);
+    s.put('summary.md', '# Quick review (not a systematic review)\n\n## Evidence\n\nOne systematic review agrees [1].\n');
+    assert.equal((await s.run('finish')).code, 0);
+  });
+
+  test('finish: missing summary fails, unreadable quota alone does not', async (t) => {
+    const s = sandbox(t);
+    await s.run('tables');
+    const none_ = await s.run('finish');
+    assert.equal(none_.code, 1);
+    assert.match(none_.out, /summary\.md/);
+    assert.match(none_.out, /\| Quota \| Before \| After \|/);
+    s.put('summary.md', '# R\n\nNothing to add.\n');
+    const r = await s.run('finish', { FAKE_GEMINI: 'unreadable' });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out.trim(), /quota unavailable$/);
+    assert.equal(existsSync(join(s.dir, 'summary.md')), true);
+  });
+});

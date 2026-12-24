@@ -4,10 +4,11 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { pickModel, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
+import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
+import { buildTables, checkSummary, included } from './tables.mjs';
 import { paperText } from './text.mjs';
 import { FORM, checkForm, extractPaper, fits, searchWeb, summary } from './workers.mjs';
 
@@ -20,7 +21,9 @@ research fetch <topic>
 research fetch <topic> --paper <id> --file <path.pdf|path.txt>
 research websearch <topic>
 research extract <topic>
-research verify <topic>`;
+research verify <topic>
+research tables <topic>
+research finish <topic>                              checks summary.md`;
 const MAX_INCLUDED = 30;
 
 function fail(message) { throw new Error(message); }
@@ -68,7 +71,7 @@ function add(review, records, foundBy) {
   for (const record of records) {
     const old = review.records[record.id];
     if (!old) added++;
-    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, titleNote: record.titleNote ?? old.titleNote } : record;
+    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, ref: old.ref, titleNote: record.titleNote ?? old.titleNote } : record;
     if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
     if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
     review.records[record.id] = next;
@@ -270,7 +273,7 @@ function readForm(topic, id) {
 
 const oneLine = (error) => error.message.replace(/\s*\n\s*/g, ' ');
 
-function finish(lines, failed, what) {
+function report(lines, failed, what) {
   if (failed.length) {
     console.error(`research: ${failed.length} paper(s) ${what}, ${failed[0]}`);
     process.exitCode = 1;
@@ -305,7 +308,7 @@ async function extract(topic) {
   };
   await Promise.all([0, 1, 2].map(lane));
   if (queue.length) failed.push(`${queue.map((r) => r.id).join(', ')}: not started: ${stopped}; run extract again later`);
-  return finish(lines.sort(), failed.sort(), 'not extracted');
+  return report(lines.sort(), failed.sort(), 'not extracted');
 }
 
 function verify(topic) {
@@ -320,7 +323,48 @@ function verify(topic) {
       lines.push(summary({ ...saved, id: record.id }));
     } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
   }
-  return finish(lines, failed, 'not verified');
+  return report(lines, failed, 'not verified');
+}
+
+// Included papers in reference order, each with its form rechecked against the paper text as it is now.
+function gather(topic, review) {
+  return included(review).sort((a, b) => a.ref - b.ref).map((record) => {
+    const text = existsSync(paperFile(topic, record.id)) ? readFileSync(paperFile(topic, record.id), 'utf8') : '';
+    try {
+      if (!['full', 'abstract', 'pdf'].includes(record.text)) fail('no text');
+      const saved = readForm(topic, record.id);
+      if (!saved) fail('run extract');
+      if (saved.text !== record.text) fail(`the form was made from ${saved.text} text, the paper is now ${record.text}: run extract`);
+      return { record, text, form: checkForm(saved, paperOf(topic, record.id)) };
+    } catch (error) { return { record, text, why: oneLine(error) }; }
+  });
+}
+
+function tables(topic) {
+  const review = load(topic);
+  // A number once given stays, so citations in a written summary keep pointing at the same paper.
+  let last = Math.max(0, ...Object.values(review.records).map((r) => r.ref ?? 0));
+  for (const record of included(review)) record.ref ??= ++last;
+  save(review);
+  const papers = gather(topic, review);
+  const files = buildTables(review, papers);
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(folder(topic), name), content);
+  return [`wrote ${Object.keys(files).join(', ')} in ${folder(topic)}`,
+    ...papers.filter((p) => p.why).map((p) => `not extracted: [${p.record.ref}] ${p.record.id}: ${p.why}`)].join('\n');
+}
+
+function finish(topic) {
+  const review = load(topic);
+  const file = join(folder(topic), 'summary.md');
+  const problems = !existsSync(file) ? [`summary.md is missing from ${folder(topic)}`]
+    : included(review).some((r) => !r.ref) ? ['an included paper has no reference number: run tables again']
+      : checkSummary(readFileSync(file, 'utf8'), review, gather(topic, review));
+  const quota = quotaTable(review.quotaBefore, readQuota());
+  if (problems.length) {
+    console.error(`research: summary.md has ${problems.length} problem(s)`);
+    process.exitCode = 1;
+  }
+  return [...(problems.length ? problems : ['summary.md: citations and numbers check out']), '', ...quota].join('\n');
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
@@ -334,6 +378,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
       list: () => list(topic), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
       websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic),
+      tables: () => tables(topic), finish: () => finish(topic),
     };
     const result = Object.hasOwn(commands, command ?? '') ? await commands[command]() : HELP;
     console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
