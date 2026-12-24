@@ -117,7 +117,7 @@ Draft: verify before clinical use.
 - Disagreements: side by side, each with its source. Do not pool or average.
 - Limits: quick review, not systematic; Europe PMC and one web search only; screening by AI, one pass; papers read as abstract only, not extracted, or with missing tables.
 - References: copy the entries from `references.md`, keeping their numbers.
-- **Every number needs a citation mark in its own sentence**, using the numbers in `references.md`. Exception: this review's counts (searches, records found, excluded, included) go in a sentence without a mark.
+- **Every number needs a citation mark in its own sentence**, using the numbers in `references.md`. Give one study's numbers per sentence: with two marks in a sentence, the check cannot tell which study a number belongs to. Exception: this review's counts (searches, records found, excluded, included) go in a sentence without a mark.
 - Write numbers as the papers print them: no calculated differences, conversions or rounding. Never spell a result in words to get past the check.
 - Square brackets are for citation marks only, such as [1], [2, 3] or [1-3].
 - Keep search dates out; they are in `search-log.md`.
