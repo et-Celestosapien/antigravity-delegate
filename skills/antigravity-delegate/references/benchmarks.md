@@ -1,5 +1,7 @@
 # Benchmark B1: Flash vs Hydrogen (2026-11-13)
 
+> **History**, kept as evidence. New results go to the ledger that `agy-run finish` writes.
+
 Setup: throwaway Node repo, three packets with frozen tests (`formatBytes`, `parseDuration`, a refactor of `invoice` plus a 10% discount), one fresh worktree per run, `--mode accept-edits`, worker allowed to run exactly `npm test`, `agy` 1.5.8, runs one after another. "First pass" = the packet's own frozen tests all passed on the worker's first result. Quota is the change in whole percentage points of `agy -p "/usage"` per run.
 
 | Model | Packet | First pass | Minutes | Diff lines |

@@ -1,11 +1,11 @@
 ---
 name: antigravity-digest
-description: Delegate token-heavy reading of PDFs and documents (guidelines, drug manuals, papers, reports) to the Antigravity CLI (agy) running Gemini 4 Hydrogen (Flash, the original reader, is retired), get verbatim structured digests with page citations, verify the numbers against the PDF text layer, then let Claude write the deliverable (slides, summary, report). Has a clinical-guideline mode for oncology-style material (doses, regimens, staging, flowcharts). Use when the user gives a folder of source material to summarise or research for a presentation, or says digest / read these for me / use Gemini for the reading.
+description: Delegate token-heavy reading of PDFs and documents (guidelines, drug manuals, papers, reports) to the Antigravity CLI (agy) running a Gemini model, get verbatim structured digests with page citations, verify the numbers against the PDF text layer, then let Claude write the deliverable (slides, summary, report). Has a clinical-guideline mode for oncology-style material (doses, regimens, staging, flowcharts). Use when the user gives a folder of source material to summarise or research for a presentation, or says digest / read these for me / use Gemini for the reading.
 ---
 
 # antigravity-digest: Gemini reads, Claude verifies and writes
 
-Sibling of `antigravity-delegate` (code). Use that skill's **Step 0** (version, `/usage` quota table, model choice) and **Step 4** (closing quota report) unchanged; this skill only covers reading. Verified on agy 1.4.6, Windows + PowerShell, 2026-10-24.
+Sibling of `antigravity-delegate` (code). Before starting, run its `agy-run preflight` (`node "<antigravity-delegate skill directory>/scripts/agy-run.mjs" preflight`): it shows quota, how many workers to run at once, and the model for each role. This skill only covers reading. Verified on agy 1.4.6, Windows + PowerShell, 2026-10-24.
 
 ## What was verified (and what was not)
 - `agy` reads a PDF with its `read_file` tool as **page images plus a text layer**. It reproduced an AJCC table whose text layer is scrambled, and a multi-row dose table, exactly. Moderate files go in whole (141 pages / 1.5 MB and 504 pages / 9.8 MB worked).
@@ -19,27 +19,27 @@ Delegate when sources total more than a few dozen pages, or the user wants diges
 Confidentiality: everything the worker reads goes to Google. Ask before sending a folder that may hold personal or patient information; never include patient identifiers.
 
 ## Step 1: brief
-Write down: topic, audience, deliverable, and the section list (for clinical decks: risk factors, histologies, staging, work-up, general management, systemic therapy, radiotherapy). Inventory the folder (file, pages, MB). Work from a working folder such as `<project>\digest\<topic>\`, with one subfolder per packet so parallel packets (max 3) never share files.
+Write down: topic, audience, deliverable, and the section list (for clinical decks: risk factors, histologies, staging, work-up, general management, systemic therapy, radiotherapy). Inventory the folder (file, pages, MB). Work from a working folder such as `<project>/digest/<topic>/`, with one subfolder per packet so parallel packets (max 3) never share files.
 
 ## Step 2: locate (Claude, free)
 Search the text layer instead of making the worker search:
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <this skill's dir>\scripts\find-pages.ps1 -Pdf "<file.pdf>" -Pattern "gemcitabine" -All "cisplatin,bladder"
 ```
-It prints matching page numbers with a preview. If it reports no text layer, the file is scanned: send it whole if small, otherwise tell the user.
+node "<this skill's dir>/scripts/find-pages.mjs" "<file.pdf>" gemcitabine --also cisplatin --also bladder
+```
+It prints matching page numbers with a preview. Both scripts need `pdftotext`: it ships with Git for Windows; elsewhere `brew install poppler` or `apt install poppler-utils`. If it reports no text layer, the file is scanned: send it whole if small, otherwise tell the user.
 
 ## Step 3: slice (Claude)
 - File up to about 500 pages and 10 MB: send whole, name the section to find.
 - Bigger: cut the page range into a small PDF inside the packet folder, one topic per slice, 1-20 pages:
-```powershell
-qpdf "<file.pdf>" --pages . 890-891 -- "<packet>\slice.pdf"
 ```
-`qpdf` is installed with `winget install --id QPDF.QPDF -e` (ask the user first; it may not be on PATH in an open shell, check `C:\Program Files\qpdf*\bin`). Never send a text extract of a dose or table page in place of the PDF.
+qpdf "<file.pdf>" --pages . 890-891 -- "<packet>/slice.pdf"
+```
+`qpdf` is installed with `winget install --id QPDF.QPDF -e`, `brew install qpdf` or `apt install qpdf` (ask the user first; on Windows it may not be on PATH in an open shell, check `C:\Program Files\qpdf*\bin`). Never send a text extract of a dose or table page in place of the PDF.
 
 ## Step 4: launch
-From the packet folder (writes are allowed only there). Files outside it need `--add-dir <folder>` on that launch; the slice inside the packet folder does not. Always pass `--model` (`gemini-4-hydrogen-high` since 2026-12-03, because Flash 3.8, the tested reading model, is retired; Hydrogen is untested for page-image reading, so spot-check the first digest against the PDF, and it is only benchmarked for coding, see `antigravity-delegate`'s `references/benchmarks.md`), no `--effort` with a `-high` id, call `agy` directly with `2>&1`, `--log-file`, run in the background, up to 3 at once.
-```powershell
-agy -p $prompt --mode accept-edits --add-dir "<source folder>" --model gemini-4-hydrogen-high --print-timeout 20m --log-file "<packet>\agy.log" 2>&1
+From the packet folder (writes are allowed only there). Files outside it need `--add-dir <folder>` on that launch; the slice inside the packet folder does not. Always pass `--model`, using the **coding** model from `preflight` (no Gemini 4 model has been tested on page images, so spot-check the first digest against the PDF), no `--effort` with a `-high` id, call `agy` directly with `2>&1`, `--log-file`, run in the background, up to 3 at once.
+```
+agy -p "<prompt>" --mode accept-edits --add-dir "<source folder>" --model <coding model> --print-timeout 20m --log-file "<packet>/agy.log" 2>&1
 ```
 Prompt template (fill the brackets):
 ```
@@ -49,16 +49,16 @@ Task: <what to extract, with the section list>.
 Rules: copy every number, unit, range, symbol (< > ≥ ≤, micro sign) and table row exactly as printed; never shorten with "..."; give the PDF page for every item; write UNREADABLE or AMBIGUOUS instead of guessing; no outside knowledge; do not merge or reconcile sources.
 Finish with how you read the file and any limits you hit.
 ```
-A denial prints `no output produced ... permission`; handle it as in `antigravity-delegate` ("Scope requests"). Parallel launches may log harmless "not logged in" noise.
+A denial prints `no output produced ... permission`; add the folder with `--add-dir` if the packet needs it, otherwise tell the worker to do without. Parallel launches may log harmless "not logged in" noise.
 
 ## Step 5: verify (Claude, never skip)
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <this skill's dir>\scripts\check-numbers.ps1 -Pdf "<file.pdf>" -First 890 -Last 891 -Digest "<packet>\digest.md"
+```
+node "<this skill's dir>/scripts/check-numbers.mjs" "<file.pdf>" --first 890 --last 891 --digest "<packet>/digest.md"
 ```
 `INVENTED?` numbers are errors until explained; `DROPPED?` numbers mean a row or bullet was left out (this catches silent truncation). Page footers, dates and "raw line" references are harmless noise. The check is set-based: it cannot catch a right number in the wrong row, and it is weak on flowcharts and scrambled tables. For those, and for every dose, regimen and stage that goes on a slide, ask the user to check the one source page by eye, and spot-check 3 other claims yourself. Re-run a failed packet once with the specific mismatch named, then take over.
 
 ## Step 6: write the deliverable
-Read only the verified digests, not the PDFs. Tag every slide fact with its source file and page, put guideline name, version and date in the footer, and mark clinical content "draft: verify against source before use". Close with the `antigravity-delegate` Step 4 quota report.
+Read only the verified digests, not the PDFs. Tag every slide fact with its source file and page, put guideline name, version and date in the footer, and mark clinical content "draft: verify against source before use". Close by telling the user how much quota is left (`agy usage`).
 
 ## Clinical-guideline mode
 Use for NCCN/ASCO/ESMO/ASTRO/ESTRO/NRG material, drug monographs and chemotherapy protocols.
