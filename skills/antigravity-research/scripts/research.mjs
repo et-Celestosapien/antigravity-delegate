@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
+import { pickModel, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
+import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
-import { fullText, linked, search } from './europepmc.mjs';
+import { confirm, fullText, linked, search } from './europepmc.mjs';
 import { paperText } from './text.mjs';
+import { FORM, checkForm, extractPaper, fits, searchWeb, summary } from './workers.mjs';
 
 const HELP = `research start <topic> --question <file.json>
 research search <topic> --query <Europe PMC query> [--max 100]
@@ -15,7 +17,10 @@ research cited <topic> --paper <id> --match <words>
 research list <topic>
 research screen <topic> --decisions <file.json>     [{ "id", "include", "reason", "group"? }]
 research fetch <topic>
-research fetch <topic> --paper <id> --file <path.pdf|path.txt>`;
+research fetch <topic> --paper <id> --file <path.pdf|path.txt>
+research websearch <topic>
+research extract <topic>
+research verify <topic>`;
 const MAX_INCLUDED = 30;
 
 function fail(message) { throw new Error(message); }
@@ -33,10 +38,13 @@ export function load(topic) {
   return readJsonFile(file);
 }
 
-export function save(review) {
-  const file = join(folder(review.topic), 'review.json');
-  writeFileSync(`${file}.tmp`, JSON.stringify(review, null, 2));
+function writeJson(file, value) {
+  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2));
   renameSync(`${file}.tmp`, file);
+}
+
+export function save(review) {
+  writeJson(join(folder(review.topic), 'review.json'), review);
 }
 
 function start(topic, o) {
@@ -195,6 +203,118 @@ async function fetchPapers(topic, o) {
   return done;
 }
 
+// Workers run on Gemini only: under 10% nothing new starts, the Claude pool is not used instead.
+function lowGemini(quota) {
+  const low = Object.values(quota?.gemini ?? {}).filter((b) => b.left < 0.1);
+  return low.length ? `Gemini quota under 10% (resets ${low.map((b) => b.resets ?? 'unknown').join(', ')})` : null;
+}
+
+// No quota handed to pickModel: it would fall back to Claude, and lowGemini already decides.
+const workerModel = async () => pickModel('coding', (await loadModels()).roles, null).model;
+
+async function websearch(topic) {
+  const before = load(topic);
+  const quota = readQuota();
+  if (lowGemini(quota)) fail(`${lowGemini(quota)}: try again later`);
+  const titles = Object.values(before.records).map((r) => r.title);
+  const { data, error } = await searchWeb({ question: before.question, titles, model: await workerModel() });
+  if (error) fail(`web search failed: ${error}`);
+  const records = []; const unmatched = []; const failed = [];
+  for (const paper of data.papers) {
+    try {
+      // Without a title an identifier could confirm any paper at all.
+      const record = paper.title.trim() ? await confirm(paper) : null;
+      if (record) records.push(record); else unmatched.push({ title: paper.title, doi: paper.doi, pmid: paper.pmid, reason: 'no database record' });
+    } catch (e) { failed.push({ title: paper.title, error: e.message }); }
+  }
+  // Read again: the review may have changed while the worker ran.
+  const review = load(topic);
+  const added = records.filter((r) => !review.records[r.id]).map((r) => r.id);
+  add(review, records, 'websearch');
+  const key = (u) => `${u.title} ${u.doi} ${u.pmid}`.toLowerCase();
+  const listed = new Set(review.unmatched.map(key));
+  for (const u of unmatched) if (!listed.has(key(u))) { listed.add(key(u)); review.unmatched.push(u); }
+  review.searches.push({ query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
+  save(review);
+  if (failed.length) {
+    console.error(`research: ${failed.length} paper(s) could not be looked up, run websearch again: ${failed[0].error}`);
+    process.exitCode = 1;
+  }
+  return { found: data.papers.length, confirmed: records.length, added, unmatched: unmatched.map((u) => u.title), ...(failed.length ? { failed } : {}), also_seen: data.also_seen };
+}
+
+const paperFile = (topic, id) => join(folder(topic), 'papers', `${id}.txt`);
+const formFile = (topic, id) => join(folder(topic), 'extract', `${id}.json`);
+const readable = (review) => Object.values(review.records).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
+function paperOf(topic, id) {
+  if (!existsSync(paperFile(topic, id))) fail('the paper text is missing: run fetch again');
+  return readFileSync(paperFile(topic, id), 'utf8');
+}
+// A form that cannot be read is never overwritten: it may hold corrections made by hand.
+function readForm(topic, id) {
+  const file = formFile(topic, id);
+  if (!existsSync(file)) return null;
+  let saved;
+  try { saved = readJsonFile(file); } catch (error) { fail(`${file} is not valid JSON (${error.message}): fix or delete it`); }
+  if (!fits(saved, FORM)) fail(`${file} does not fit the form: fix or delete it`);
+  return saved;
+}
+
+const oneLine = (error) => error.message.replace(/\s*\n\s*/g, ' ');
+
+function finish(lines, failed, what) {
+  if (failed.length) {
+    console.error(`research: ${failed.length} paper(s) ${what}, ${failed[0]}`);
+    process.exitCode = 1;
+  }
+  return [...lines, ...failed].join('\n') || 'no papers';
+}
+
+async function extract(topic) {
+  const review = load(topic);
+  mkdirSync(join(folder(topic), 'extract'), { recursive: true });
+  const lines = []; const failed = []; const queue = [];
+  for (const record of readable(review)) {
+    try {
+      const saved = readForm(topic, record.id);
+      if (saved?.text === record.text) lines.push(summary({ ...saved, id: record.id })); else queue.push(record);
+    } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
+  }
+  let stopped = null;
+  const model = queue.length ? await workerModel() : null;
+  const lane = async (number) => {
+    while (queue.length && !stopped) {
+      const quota = readQuota();
+      stopped = lowGemini(quota);
+      if (stopped || number >= workerCap(quota)) return;
+      const record = queue.shift();
+      try {
+        const { saved, note } = await extractPaper({ record, text: paperOf(topic, record.id), model });
+        writeJson(formFile(topic, record.id), saved);
+        lines.push([summary(saved), note].filter(Boolean).join('; '));
+      } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
+    }
+  };
+  await Promise.all([0, 1, 2].map(lane));
+  if (queue.length) failed.push(`${queue.map((r) => r.id).join(', ')}: not started: ${stopped}; run extract again later`);
+  return finish(lines.sort(), failed.sort(), 'not extracted');
+}
+
+function verify(topic) {
+  const lines = []; const failed = [];
+  for (const record of readable(load(topic))) {
+    try {
+      const saved = readForm(topic, record.id);
+      if (!saved) continue;
+      if (saved.text !== record.text) fail(`the form was made from ${saved.text} text, the paper is now ${record.text}: run extract`);
+      checkForm(saved, paperOf(topic, record.id));
+      writeJson(formFile(topic, record.id), saved);
+      lines.push(summary({ ...saved, id: record.id }));
+    } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
+  }
+  return finish(lines, failed, 'not verified');
+}
+
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const one = { type: 'string' };
   try {
@@ -205,6 +325,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
       list: () => list(topic), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
+      websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic),
     };
     const result = Object.hasOwn(commands, command ?? '') ? await commands[command]() : HELP;
     console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
