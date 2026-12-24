@@ -17,7 +17,9 @@ else if (args[0] === 'usage') {
   const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
   const paper = read('paper.txt');
   if (log) appendFileSync(log, `${JSON.stringify({ args, cwd: process.cwd(), file, prompt: read(file), paper, known: read('known.txt') })}\n`);
-  const data = JSON.parse(value('--json-schema')).properties.papers ? replies.search : args.includes('--conversation') ? replies.followup ?? replies.form : replies.form;
+  const turn = log ? readFileSync(log, 'utf8').trim().split('\n').length : 0;
+  const denied = replies.denied === true || replies.denied?.includes(turn); // true, or the numbers of the refused turns
+  const data = JSON.parse(value('--json-schema')).properties.papers ? replies.search : args.includes('--conversation') ? replies.followup ?? { corrections: [] } : replies.form;
   const broken = replies.failOn?.some((w) => paper.includes(w));
-  console.log(JSON.stringify({ conversation_id: 'c1', status: 'SUCCESS', usage: { total_tokens: args.includes('--conversation') ? 200 : 100 }, ...(replies.denied ? { denied_actions: [{ action: 'command' }] } : { structured_output: data }), ...(broken ? { finished_reason: 'print_timeout' } : {}) }));
+  console.log(JSON.stringify({ conversation_id: 'c1', status: 'SUCCESS', usage: { total_tokens: args.includes('--conversation') ? 200 : 100 }, ...(denied ? { denied_actions: [{ action: 'command' }] } : { structured_output: data }), ...(broken ? { finished_reason: 'print_timeout' } : {}) }));
 }

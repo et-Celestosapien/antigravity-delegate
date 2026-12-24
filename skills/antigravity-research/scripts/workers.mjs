@@ -10,6 +10,7 @@ const string = { type: 'string' };
 const list = (items) => ({ type: 'array', items });
 const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties) });
 const FACT = object({ value: string, quote: string });
+const CORRECTIONS = object({ corrections: list(object({ number: { type: 'integer' }, value: string, quote: string })) });
 const FACTS = ['design', 'population', 'randomised', 'follow_up', 'funding'];
 export const FORM = object({
   ...Object.fromEntries(FACTS.map((k) => [k, FACT])),
@@ -21,12 +22,15 @@ export const FORM = object({
 const SEARCH = object({ papers: list(object({ title: string, year: string, doi: string, pmid: string, why: string })), also_seen: list(string), queries: list(string) });
 
 export const fits = (v, s) => (s.type === 'object' ? !!v && typeof v === 'object' && !Array.isArray(v) && s.required.every((k) => fits(v[k], s.properties[k]))
+  : s.type === 'integer' ? Number.isInteger(v)
   : s.type === 'array' ? Array.isArray(v) && v.every((x) => fits(x, s.items)) : typeof v === s.type);
 
 // One headless turn in a folder of its own. A caller that wants a follow-up passes `dir` and `conversation`.
-export async function ask({ prompt, files = {}, schema, model, minutes = 15, conversation, dir }) {
+// A turn lost to a refused shell command is started again, once.
+export async function ask(job, again = false) {
+  const { prompt, files = {}, schema, model, minutes = 15, conversation, dir } = job;
   const cwd = dir ?? mkdtempSync(join(tmpdir(), 'agy-research-'));
-  const name = conversation ? 'followup.md' : 'task.md'; // a resumed worker does not reread a name it has seen
+  const name = conversation ? `followup${again ? '-again' : ''}.md` : 'task.md'; // a resumed worker does not reread a name it has seen
   try {
     for (const [file, content] of Object.entries({ ...files, [name]: prompt })) writeFileSync(join(cwd, file), content);
     const args = ['-p', `Read ${name} in the current folder with your file reading tool and do exactly what it says. Never run a shell command.`, '--mode', 'accept-edits', '--model', model,
@@ -44,12 +48,18 @@ export async function ask({ prompt, files = {}, schema, model, minutes = 15, con
       });
     });
     const data = reply.structured_output;
+    const tokens = reply.usage?.total_tokens ?? 0;
+    const refused = !fits(data, schema) && reply.denied_actions?.some((d) => d.action === 'command');
+    if (refused && !again) {
+      const next = await ask(job, true);
+      return conversation ? next : { ...next, tokens: tokens + next.tokens }; // a resumed conversation already counts both
+    }
     // A finished_reason means the turn was cut short, whatever the status says.
     const error = reply.status !== 'SUCCESS' || reply.finished_reason ? String(reply.error ?? reply.finished_reason ?? reply.status)
       : fits(data, schema) ? null
-        : reply.denied_actions?.some((d) => d.action === 'command') ? 'the worker tried a shell command, which ends a headless run: run it again'
+        : refused ? 'the worker tried a shell command, which ends a headless run: run it again'
           : 'the reply does not fit the form';
-    return { data: error ? null : data, error, conversation: reply.conversation_id, tokens: reply.usage?.total_tokens ?? 0 };
+    return { data: error ? null : data, error, conversation: reply.conversation_id, tokens };
   } finally {
     if (!dir) rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -114,15 +124,6 @@ export function checkForm(form, text) {
 
 const facts = (form) => spots(form).map(([label, holder, key]) => ({ label, ...holder[key] }));
 const failing = (form) => facts(form).filter((f) => f.ok !== true);
-const found = (form) => facts(form).filter((f) => f.ok && !/^not reported\.?$/i.test(f.value.trim())).map((f) => f.value.trim());
-
-// Fewer failures must not be bought by dropping entries or giving up verified values.
-function better(next, first) {
-  const kept = found(next);
-  return failing(next).length < failing(first).length && facts(next).length >= facts(first).length
-    && found(first).every((v) => { const i = kept.indexOf(v); return i >= 0 && kept.splice(i, 1); });
-}
-
 export function summary(saved) {
   const bad = failing(saved);
   const total = facts(saved).length;
@@ -137,26 +138,29 @@ export async function extractPaper({ record, text, model }) {
     const job = { model, schema: FORM, dir };
     const first = await ask({ ...job, files: { 'paper.txt': text }, prompt: task(record) });
     if (first.error) throw new Error(first.error);
-    let form = checkForm(first.data, text);
+    const form = checkForm(first.data, text);
     let { tokens } = first;
     let note;
-    const bad = failing(form);
+    const bad = spots(form).filter(([, holder, key]) => holder[key].ok !== true);
     if (bad.length) {
       const next = await ask({
-        ...job, conversation: first.conversation,
+        ...job, schema: CORRECTIONS, conversation: first.conversation,
         prompt: `A script compared your form with paper.txt. These facts failed:
 
-${bad.map((f) => `- ${f.label}: ${f.why}. value: ${JSON.stringify(f.value)} quote: ${JSON.stringify(f.quote)}`).join('\n')}
+${bad.map(([label, holder, key], i) => `${i + 1}. ${label}: ${holder[key].why}. value: ${JSON.stringify(holder[key].value)} quote: ${JSON.stringify(holder[key].quote)}`).join('\n')}
 
-Look each one up in paper.txt again and reply with the complete corrected form. Keep every entry, in the same order, and copy the other facts unchanged. The same rules apply: ${RULES.slice(2)}`,
+Look each one up in paper.txt again. Reply with corrections: for each fact you can correct, its number above, the value and the quote. Send nothing about other facts. The same rules apply: ${RULES.slice(2)}`,
       });
       tokens = next.tokens || tokens; // agy counts the whole conversation, not the last turn
       if (next.error) note = `follow-up failed: ${next.error}`;
-      else {
-        const corrected = checkForm(next.data, text);
-        if (better(corrected, form)) form = corrected;
-        else if (JSON.stringify(corrected) !== JSON.stringify(form)) note = 'follow-up not used';
-      }
+      // Only a failed fact can change, and only to one that passes: the worker never rewrites the form.
+      else bad.forEach(([, holder, key], i) => {
+        const [given, twice] = next.data.corrections.filter((c) => c.number === i + 1);
+        if (!given || twice) return;
+        const fact = checkFact({ value: given.value, quote: given.quote }, text);
+        if (/^not reported\.?$/i.test(fact.value.trim())) holder[key].why += '; the worker then said it is not reported';
+        else if (fact.ok) holder[key] = fact;
+      });
     }
     const saved = {
       id: record.id, text: record.text, model, tokens, seconds: Math.round((Date.now() - started) / 1000),

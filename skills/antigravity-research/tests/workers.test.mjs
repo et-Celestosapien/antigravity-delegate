@@ -82,8 +82,11 @@ describe('workers', { concurrency: true }, () => {
     assert.equal('missingTables' in saved, false);
   });
 
+  const fix = (number, { value, quote } = survival) => ({ number, value, quote });
+  const corrections = (...list) => ({ corrections: list });
+
   test('one bad quote gets one follow-up in the same conversation; a fix is kept', async (t) => {
-    const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: form() } });
+    const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: corrections(fix(1)) } });
     const r = await s.run('extract');
     assert.equal(r.out.trim(), 'MED-1: 8/8 facts ok');
     const [first, second, ...more] = s.calls();
@@ -91,27 +94,56 @@ describe('workers', { concurrency: true }, () => {
     assert.equal(value(second, '--conversation'), 'c1');
     assert.equal(second.cwd, first.cwd);
     assert.notEqual(second.file, first.file);
-    assert.match(second.prompt, /results\[0\]\.finding \(Survival, median\).*quote is not in the paper.*reached/);
+    assert.match(second.prompt, /^1\. results\[0\]\.finding \(Survival, median\): quote is not in the paper.*reached/m);
+    assert.equal(JSON.parse(value(second, '--json-schema')).properties.corrections.items.properties.number.type, 'integer');
     assert.equal(s.read('extract/MED-1.json').tokens, 200);
   });
 
-  test('a quote still bad stays not ok', async (t) => {
-    const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad) } });
+  test('a correction changes only the failing fact with its number', async (t) => {
+    const first = { ...form(bad), design: fact('randomised', 'a randomised trial of') };
+    // 2 is repeated, 0 and 3 are unknown: all ignored
+    const followup = corrections(fix(0), fix(3), fix(2), fix(1, fact('two groups', 'patients to two groups')), fix(2));
+    const s = sandbox(t, { records: ['MED-1'], replies: { form: first, followup } });
     const r = await s.run('extract');
-    assert.equal(r.code, 0, r.err);
     assert.match(r.out, /^MED-1: 7\/8 facts ok; results\[0\]\.finding \(Survival, median\): quote is not in the paper$/m);
-    assert.equal(s.calls().length, 2);
-    assert.equal(s.read('extract/MED-1.json').results[0].finding.ok, false);
+    const saved = s.read('extract/MED-1.json');
+    assert.deepEqual(saved.design, { ...fact('two groups', 'patients to two groups'), ok: true });
+    assert.deepEqual([saved.results[0].finding.value, saved.results[0].finding.quote, saved.arms[0].name, saved.randomised.value], [bad.value, bad.quote, 'drug', '120']);
   });
 
-  test('a follow-up that drops a failing result or loses a verified fact is not used', async (t) => {
-    for (const followup of [{ ...form(), results: [] }, { ...form(), randomised: none }]) {
+  test('a correction that fails the check, or a whole form, changes nothing', async (t) => {
+    const replies = [[corrections(fix(1, bad)), /quote is not in the paper$/m], [{ ...form(), results: [] }, /follow-up failed: the reply does not fit/]];
+    for (const [followup, out] of replies) {
       const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup } });
       const r = await s.run('extract');
-      assert.match(r.out, /7\/8 facts ok.*follow-up not used/);
-      const saved = s.read('extract/MED-1.json');
-      assert.deepEqual([saved.results.length, saved.randomised.value], [1, '120']);
+      assert.match(r.out, /7\/8 facts ok/);
+      assert.match(r.out, out);
+      assert.equal(s.calls().length, 2);
+      const { finding } = s.read('extract/MED-1.json').results[0];
+      assert.deepEqual([finding.value, finding.quote, finding.ok], [bad.value, bad.quote, false]);
     }
+  });
+
+  test('"Not reported" does not replace a failed value', async (t) => {
+    const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: corrections(fix(1, none)) } });
+    const r = await s.run('extract');
+    assert.match(r.out, /7\/8 facts ok/);
+    assert.deepEqual(s.read('extract/MED-1.json').results[0].finding, { ...bad, ok: false, why: 'quote is not in the paper; the worker then said it is not reported' });
+  });
+
+  test('one refused shell command: the turn is started again by itself', async (t) => {
+    const first = sandbox(t, { records: ['MED-1'], replies: { form: form(), denied: [1] } });
+    assert.equal((await first.run('extract')).out.trim(), 'MED-1: 8/8 facts ok');
+    assert.deepEqual(first.calls().map((c) => c.args.includes('--conversation')), [false, false]);
+    assert.equal(first.read('extract/MED-1.json').tokens, 200);
+
+    const later = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: corrections(fix(1)), denied: [2] } });
+    assert.equal((await later.run('extract')).out.trim(), 'MED-1: 8/8 facts ok');
+    const [, refused, again, ...more] = later.calls();
+    assert.equal(more.length, 0);
+    assert.equal(value(again, '--conversation'), 'c1');
+    assert.notEqual(again.file, refused.file); // a resumed worker does not reread a name it has seen
+    assert.equal(again.prompt, refused.prompt);
   });
 
   test('a stopped run resumes with only the unfinished papers, and new text is redone', async (t) => {
@@ -212,6 +244,7 @@ describe('workers', { concurrency: true }, () => {
     const r = await s.run('extract');
     assert.equal(r.code, 1);
     assert.match(r.out, /MED-1: failed: the worker tried a shell command/);
+    assert.equal(s.calls().length, 2);
   });
 
   test('websearch: a reply that does not fit the form saves nothing', async (t) => {

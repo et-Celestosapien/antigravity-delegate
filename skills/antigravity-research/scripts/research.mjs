@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -76,12 +76,14 @@ function add(review, records, foundBy) {
   return added;
 }
 
+// Commands that wait for the network load the review again afterwards: another one may have saved meanwhile.
 async function searchCommand(topic, o) {
-  const review = load(topic);
+  load(topic);
   const max = Number(o.max ?? 100);
   if (!o.query) fail('--query is required');
   if (!Number.isInteger(max) || max < 1) fail('--max must be a positive whole number');
   const { hits, records } = await search(o.query, max);
+  const review = load(topic);
   const added = add(review, records, `search: ${o.query}`);
   review.searches.push({ query: o.query, date: today(), hits, taken: records.length });
   save(review);
@@ -91,8 +93,7 @@ async function searchCommand(topic, o) {
 const known = (review, id) => (Object.hasOwn(review.records, id) ? review.records[id] : fail(`unknown paper ${id}`));
 
 async function cited(topic, o) {
-  const review = load(topic);
-  const paper = known(review, o.paper);
+  const paper = known(load(topic), o.paper);
   const wanted = (o.match ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
   if (!wanted.length) fail('--match <words> is required');
   const matched = new Set();
@@ -105,6 +106,7 @@ async function cited(topic, o) {
     return matches;
   });
   for (const r of records) matched.delete(r.id);
+  const review = load(topic);
   const added = add(review, records, `cited: ${paper.id}`);
   review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
   save(review);
@@ -170,6 +172,8 @@ async function fetchPapers(topic, o) {
     if (type !== '.pdf' && type !== '.txt') fail('--file must be a .pdf or .txt');
     const text = type === '.pdf' ? pdfText(o.file) : readFileSync(o.file, 'utf8');
     if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
+    // A form made from the earlier file would count as finished.
+    if (!existsSync(file(record)) || readFileSync(file(record), 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
     writeFileSync(file(record), text);
     Object.assign(record, { text: 'pdf', imageTables: 0 });
     save(review);
@@ -191,10 +195,14 @@ async function fetchPapers(topic, o) {
         full = article(await fullText(r.pmcid));
       } catch (error) { done.failed.push({ id: r.id, error: `run fetch again: ${error.message}` }); continue; }
     }
-    Object.assign(r, { text: full ? 'full' : r.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
-    if (r.text !== 'none') writeFileSync(file(r), full?.text ?? `${r.title}\n${r.abstract}`);
-    report(r, link);
-    save(review);
+    const now = load(topic);
+    const paper = now.records[r.id];
+    if (paper.text !== 'pdf') { // a file attached meanwhile wins
+      Object.assign(paper, { text: full ? 'full' : paper.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
+      if (paper.text !== 'none') writeFileSync(file(paper), full?.text ?? `${paper.title}\n${paper.abstract}`);
+      save(now);
+    }
+    report(paper, link);
   }
   if (done.failed.length) {
     console.error(`research: ${done.failed.length} paper(s) failed, ${done.failed[0].id}: ${done.failed[0].error}`);
