@@ -328,3 +328,17 @@ test('cited: matched references the lookup does not return are counted', async (
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([r.json.taken, r.json.notFound], [1, 2]);
 });
+
+test('a title that starts with RETRACTED or WITHDRAWN counts as retracted', async (t) => {
+  const size = RECORDS.length;
+  t.after(() => RECORDS.splice(size));
+  const titles = ['RETRACTED: A trial', '[Withdrawn] A review', 'retracted article: A cohort', 'Citations of retracted articles'];
+  RECORDS.push(...titles.map((title, i) => ({ id: `${i + 1}`, source: 'MED', title })));
+  const s = sandbox(t);
+  await s.start();
+  await s.run(['search', 'a', '--query', 'all']);
+  assert.deepEqual(titles.map((_, i) => s.state().records[`MED-${i + 1}`].retracted), [true, true, true, false]);
+  const r = await s.screen([{ id: 'MED-1', include: true }]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /MED-1 is retracted and cannot be included/);
+});

@@ -34,7 +34,8 @@ function toRecord(r) {
     authors: r.authorString ?? '', journal: r.journalInfo?.journal?.title ?? '', year: r.pubYear ?? '', abstract, pubTypes,
     // Full text exists only when both flags are set.
     openAccess: r.isOpenAccess === 'Y' && r.inEPMC === 'Y' && /^PMC\d+$/.test(r.pmcid),
-    retracted: pubTypes.includes('Retracted Publication'), preprint: r.source === 'PPR',
+    // Some retractions show only in the title.
+    retracted: pubTypes.includes('Retracted Publication') || /^[^\p{L}\p{N}]*(?:retracted|withdrawn)\b/iu.test(title), preprint: r.source === 'PPR',
     trialIds: [...new Set(`${title} ${abstract}`.match(/\b(?:NCT|ISRCTN)\d{8}\b/g))],
     imageTables: 0,
     foundBy: [], status: 'candidate', reason: '', group: '', text: null,
