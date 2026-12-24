@@ -162,6 +162,7 @@ describe('agy-run', { concurrency: 4 }, () => {
     assert.equal(hook(s.repo), '');
     await s.run(['auto', 'on']);
     assert.match(hook(s.repo), /load the skill antigravity-delegate/);
+    assert.match(hook(s.repo), /antigravity-delegate:antigravity-research/);
     await s.run(['auto', 'off', '--project', s.repo]);
     assert.equal(hook(join(s.repo, 'src')), '');
     assert.notEqual(hook(`${s.repo}2`), '');

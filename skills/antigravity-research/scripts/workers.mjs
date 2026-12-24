@@ -159,7 +159,7 @@ Look each one up in paper.txt again. Reply with corrections: for each fact you c
         if (!given || twice) return;
         const fact = checkFact({ value: given.value, quote: given.quote }, text);
         if (/^not reported\.?$/i.test(fact.value.trim())) holder[key].why += '; the worker then said it is not reported';
-        else if (fact.ok) holder[key] = fact;
+        else if (fact.ok) holder[key] = { ...fact, corrected: true }; // Claude reads the passage of these
       });
     }
     const saved = {

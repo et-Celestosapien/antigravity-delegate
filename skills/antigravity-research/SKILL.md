@@ -1,0 +1,134 @@
+---
+name: antigravity-research
+description: Quick evidence review of a clinical, medical or scientific question from published studies. Searches Europe PMC and the web, fetches open-access papers, extracts results with Gemini through the Antigravity CLI, checks every number against the paper and writes a referenced summary with an evidence table. Use when the user asks what the evidence or research says about something ("what does the evidence say about ...", "is there any data on ..."), to find trials or studies ("find trials comparing ..."), to summarise or review the literature ("summarise the literature on ..."), to compare treatments from published results, or asks for a systematic or evidence review. Not for coding, for reading or summarising PDFs the user already has (antigravity-digest), or for advice on one patient.
+---
+
+# antigravity-research: Gemini searches and extracts, scripts check, Claude judges
+
+The user asks in plain words and does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's current project folder; everything is saved in `research/<topic>/` there. Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
+
+On Windows run these commands with the Bash tool and single-quote `--query`: Windows PowerShell 5.1 strips the double quotes inside a query.
+
+## Before you start
+- **What this is.** A quick evidence review. If the user wants a full systematic review for publication, say that this version makes a quick evidence review only, and ask whether that helps. Never call the result systematic.
+- **Not clinical advice.** A question about one patient is not for this skill. A general question behind it can be reviewed.
+- **Confidentiality.** Search terms go to Europe PMC and Google; the question and the paper text go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
+
+## When the user sees the quota
+The user cannot see command output, and a table left in it does not exist for them. Copy the whole table into your own reply text:
+1. **First message:** the table `start` prints, sent before you run anything else.
+2. **Approval message** (step 5): the same table again, at the top.
+3. **End of the last reply:** the before-and-after table `finish` prints. It closes the reply, with nothing after it.
+
+If the review stops early (low quota, a failure, the user cancels), run `finish` anyway: it prints the table even when `summary.md` is missing. End with that table.
+
+## 1. Question
+Write `question.json` (in a temporary folder): `question`, `population`, `intervention`, `comparison`, `outcomes`, `include`, `exclude`. Name the main outcomes; you check them at the end. Choose a short topic name (lower case, digits, hyphens).
+```
+research start <topic> --question <question.json>
+```
+Send the quota table now. "quota unavailable": say that instead. If the review already exists, it is being resumed: run `research list <topic>` and continue from where it stopped, without `start`.
+
+## 2. Search
+```
+research search <topic> --query '<Europe PMC query>' [--max 100]
+```
+A good query joins one bracket per concept with `AND`, synonyms inside it with `OR` (both spellings, abbreviations), and uses `TITLE:`, `ABSTRACT:` and `PUB_TYPE:`. Example, preoperative chemoradiotherapy against perioperative chemotherapy in oesophageal cancer:
+```
+(TITLE:esophageal OR TITLE:oesophageal OR TITLE:"esophagogastric junction" OR TITLE:"oesophagogastric junction") AND (ABSTRACT:chemoradiotherapy OR ABSTRACT:chemoradiation) AND (ABSTRACT:"perioperative chemotherapy" OR ABSTRACT:FLOT) AND PUB_TYPE:"Randomized Controlled Trial"
+```
+Then name a key trial you know should be there (here ESOPEC) and look for it in `research list`. If it is missing, or there are few hits, widen: drop `PUB_TYPE`, replace `TITLE:`/`ABSTRACT:` with plain terms, add synonyms, or remove the least essential concept. If the reply says `cut off`, raise `--max` or narrow. Run more than one query when one cannot cover the question (another for systematic reviews, one per comparator).
+
+Then, in this order:
+1. `research websearch <topic>`: one Gemini worker looks for what was missed; a few minutes. Only papers a database confirms are added. If some lookups failed, run it again.
+2. For the key papers, follow their reference lists and citations. `--match` keeps titles containing any of the words:
+   ```
+   research cited <topic> --paper <id> --match 'chemoradio perioperative FLOT'
+   ```
+3. Chase every useful name in `also_seen` (trials the web search saw but did not list) with its own `search`, such as `--query 'TITLE:"TOPGEAR" OR ABSTRACT:"TOPGEAR"'`.
+
+A paper no database confirms is not cited. Tell the user about important ones.
+
+## 3. Screen
+`research list <topic>` shows every record, its flags, and `sameTrial` groups. Look at each flag:
+- `asked for: ...` (a title note): the identifier led to a paper with a slightly different title. Make sure it is the paper meant, not a protocol, erratum or secondary report.
+- `retracted`: cannot be included. `preprint`: not peer reviewed; say so wherever you use it.
+- `image tables: N` (appears after `fetch`): those tables are not in the text. A result that may be in them is missing, not absent from the study.
+- Same trial: give all its reports one `group` (registration number or trial name), so patients are not counted twice. `sameTrial` only sees registration numbers printed in a title or abstract, so also match by trial name and authors. Prefer the main report; keep later follow-up in the same group.
+
+Decide every record against the include and exclude rules, at most 30 included:
+```
+research screen <topic> --decisions <decisions.json>
+[{ "id": "MED-1", "include": true, "reason": "randomised comparison", "group": "ESOPEC" },
+ { "id": "MED-2", "include": false, "reason": "single arm" }]
+```
+
+## 4. Approval (once)
+Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were excluded and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply any changes with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
+
+## 5. Fetch
+```
+research fetch <topic>
+```
+`abstract` and `none` come with a link: give these to the user, who may supply a PDF. `none` has no text and cannot be extracted. A download that fails: run `fetch` again; if it keeps failing, ask for the PDF or exclude the paper with that reason.
+
+A supplied PDF (paywalled paper):
+```
+research fetch <topic> --paper <id> --file <paper.pdf|paper.txt>
+```
+This puts its text into the review. A PDF text layer can lose symbols (µ, ≥) and table columns, so check its doses and tables against the PDF with the skill `antigravity-delegate:antigravity-digest`, and give the page in that paper's entry under References. A number the text layer garbled cannot be verified: leave it out and point the user to the page. Never edit the files in `papers/`; the checks compare against them.
+
+## 6. Extract
+```
+research extract <topic>
+```
+Up to three Gemini workers, one paper each. Run it in the background. Each line reports how many facts passed the check and which failed.
+- A failed worker: run `extract` again; finished papers are not redone. To redo one, delete `extract/<id>.json`.
+- Gemini quota under 10%: nothing new starts (`websearch` too). Stop, tell the user when it resets, and that the same command will continue.
+
+## 7. Read
+A quote can be copied correctly and still be read wrongly, and the script cannot tell. So before writing, open `papers/<id>.txt` and read the passage for:
+- every result with `"main": true` in `extract/<id>.json`;
+- every fact with `"corrected": true` (it failed the first time, and the worker supplied a new one);
+- every main outcome given as "Not reported", or missing from the form: look for it in the paper;
+- every failed fact that matters.
+
+Check the arm, the direction (which group did better), the timepoint, the population (whole group or subgroup), negation ("not significant"), units, and "less than" or "at least" written in words. If a form is wrong or incomplete, edit `extract/<id>.json` (value and an exact quote; outcome, timepoint and comparison are plain text), then:
+```
+research verify <topic>
+```
+
+## 8. Write
+```
+research tables <topic>
+```
+writes `evidence.csv`, `excluded.csv`, `references.md` and `search-log.md`. Run it again after any later change. Then write `research/<topic>/summary.md` from the checked facts:
+```
+# Quick evidence review: <topic>
+## Question
+## Short answer
+## What the studies show
+## Disagreements
+## Limits
+Draft: verify before clinical use.
+## References
+```
+- What the studies show: per trial group, design, patients, results with intervals and p-values, harms. Mark preprint and abstract-only evidence.
+- Disagreements: side by side, each with its source. Do not pool or average.
+- Limits: quick review, not systematic; Europe PMC and one web search only; screening by AI, one pass; papers read as abstract only, not extracted, or with missing tables.
+- References: copy the entries from `references.md`, keeping their numbers.
+- **Every number needs a citation mark in its own sentence**, using the numbers in `references.md`. Exception: this review's counts (searches, records found, excluded, included) go in a sentence without a mark.
+- Write numbers as the papers print them: no calculated differences, conversions or rounding. Never spell a result in words to get past the check.
+- Square brackets are for citation marks only, such as [1], [2, 3] or [1-3].
+- Keep search dates out; they are in `search-log.md`.
+
+## 9. Finish
+```
+research finish <topic>
+```
+It checks that each number is in a verified fact of the paper cited. Fix the summary (or the form, then `verify` and `tables`) and rerun until it is clean; only then tell the user the review is done. A clean result does not show that a number is attached to the right arm, so read your summary once against step 7.
+
+The last reply gives the short answer, the file locations, what could not be verified or read, that it is a draft to verify before clinical use, and then the quota table from `finish`, last.
+
+## If it stops midway
+State is saved after each step and finished papers are kept: run the same command again. In a new session, start with `research list <topic>`.

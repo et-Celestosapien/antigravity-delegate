@@ -33,7 +33,7 @@ function evidence(papers) {
     if (!form) return [empty(`not extracted: ${why.replace(/ \(.*\)/, '')}`)];
     const arms = form.arms.map((a) => `${label(a.name)}: n=${value(a.n)}; ${value(a.regimen)}`).join(' | ');
     const row = (kind, main, outcome, timepoint, comparison, f) => [...start, arms, kind, main, label(outcome), label(timepoint), label(comparison),
-      value(f), f.ok ? f.quote : '', f.ok ? 'yes' : reason(f), end];
+      value(f), f.ok ? f.quote : '', f.ok ? (f.corrected ? 'yes (corrected)' : 'yes') : reason(f), end];
     const out = [
       ...form.results.map((x) => row('result', x.main ? 'yes' : 'no', x.outcome, x.timepoint, x.comparison, x.finding)),
       ...form.harms.map((h) => row('harm', '', h.event, '', '', h.finding)),

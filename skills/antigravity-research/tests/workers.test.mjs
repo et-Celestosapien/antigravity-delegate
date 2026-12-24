@@ -97,6 +97,9 @@ describe('workers', { concurrency: true }, () => {
     assert.match(second.prompt, /^1\. results\[0\]\.finding \(Survival, median\): quote is not in the paper.*reached/m);
     assert.equal(JSON.parse(value(second, '--json-schema')).properties.corrections.items.properties.number.type, 'integer');
     assert.equal(s.read('extract/MED-1.json').tokens, 200);
+    await s.run('verify');
+    const saved = s.read('extract/MED-1.json');
+    assert.deepEqual([saved.results[0].finding.corrected, 'corrected' in saved.randomised], [true, false]);
   });
 
   test('a correction changes only the failing fact with its number', async (t) => {
@@ -107,7 +110,7 @@ describe('workers', { concurrency: true }, () => {
     const r = await s.run('extract');
     assert.match(r.out, /^MED-1: 7\/8 facts ok; results\[0\]\.finding \(Survival, median\): quote is not in the paper$/m);
     const saved = s.read('extract/MED-1.json');
-    assert.deepEqual(saved.design, { ...fact('two groups', 'patients to two groups'), ok: true });
+    assert.deepEqual(saved.design, { ...fact('two groups', 'patients to two groups'), corrected: true, ok: true });
     assert.deepEqual([saved.results[0].finding.value, saved.results[0].finding.quote, saved.arms[0].name, saved.randomised.value], [bad.value, bad.quote, 'drug', '120']);
   });
 

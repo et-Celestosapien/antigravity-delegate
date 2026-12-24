@@ -85,6 +85,13 @@ describe('commands', { concurrency: true }, () => {
     assert.equal(rows[3].checked, 'not extracted: no text');
   });
 
+  test('a fact that came from the follow-up is marked in the checked column', async (t) => {
+    const results = [{ ...form().results[0], finding: { ...form().results[0].finding, corrected: true } }];
+    const s = sandbox(t, { forms: { 'MED-1': form({ results }), 'MED-2': form2() } });
+    assert.equal((await s.run('tables')).code, 0);
+    assert.deepEqual(s.csv('evidence.csv').map((x) => x.checked), ['yes (corrected)', 'yes']);
+  });
+
   test('a fact that fails is UNVERIFIED and its value is in no file, whatever the stored flag says', async (t) => {
     const stale = fact('88.8 months', 'Median survival was 49.4 months with drug');
     const s = sandbox(t, { forms: { 'MED-1': form({ results: [{ outcome: 'Survival', main: true, timepoint: '7 years', comparison: 'drug', finding: stale }] }), 'MED-2': form2() } });
