@@ -1,8 +1,8 @@
 {
   "name": "antigravity-delegate-lite",
-  "displayName": "Antigravity Delegate Lite",
-  "version": "0.1.0",
-  "description": "Claude plans, tests and reviews while the Antigravity CLI (agy) writes the code in a separate git worktree. Instructions only: no scripts and no hooks.",
+  "displayName": "Antigravity Delegate Lite by et-Celestosapien (Unofficial)",
+  "version": "0.1.1",
+  "description": "Unofficial, not made by Google. Claude plans, tests and reviews while the Antigravity CLI (agy) writes the code in a separate git worktree. Instructions only: no scripts and no hooks.",
   "author": {
     "name": "et-Celestosapien",
     "url": "https://github.com/et-Celestosapien"
