@@ -16,10 +16,8 @@ Everything in the worktree can be sent to Google. If the repo looks confidential
 
 A worker needs a git repository with at least one commit. In a new folder, offer to set that up, or work directly.
 
-Tell the user in one line what you are delegating and why, then carry on; they do not need to approve each packet.
-
 ## 2. Preflight
-Run `agy-run preflight` once per session. It prints the model for each role, remaining quota, how many workers to run at once, and recent model changes. Mention quota only if it is low, and model changes only if a role changed.
+Run `agy-run preflight` once per session. It prints the model for each role, remaining quota, how many workers to run at once, and recent model changes. Mention model changes only if a role changed.
 
 ## 3. Write the packet
 The packet decides the result, because the worker knows nothing but the packet and the repo. Write it to a temporary file outside the repo:
@@ -49,7 +47,13 @@ agy-run start <id> --packet <file> --allow src/orders/ --allow tests/test_orders
 - `--link .venv` or `--link node_modules` shares installed dependencies; `--copy .env` brings a development env file. Without them, tests in a fresh worktree usually cannot run.
 - The worker starts from the last commit. If it needs the user's uncommitted work, say so and ask before committing it.
 
-Run it in the background and keep working; you are notified when it ends. For two or more packets read `references/orchestration.md`.
+Run it in the background. As soon as it is running, send the user this message (they cannot see command output, and they want the quota as it was before the work):
+
+> Antigravity is now writing <what>, because <why it is worth handing over>. Quota before this task:
+>
+> <the quota table from preflight, every row, even when nothing is low>
+
+They do not need to approve each packet. Keep working; you are notified when it ends. For two or more packets read `references/orchestration.md`.
 
 ## 5. Act on the verdict
 | `verdict` | Meaning | Next |
@@ -75,6 +79,8 @@ Passing checks show that the tests pass, not that the code is right. In the work
 agy-run finish <id> --outcome accepted     # or taken-over (you rewrote much of it), rejected
 ```
 This logs the outcome, removes the worktree, and keeps the branch `agy/<id>` unless rejected. `rejected` deletes the work, so use it only when nothing is worth keeping.
+
+It also returns `quota`, a before-and-after table for this task. **End your reply with that table**, copied as it is. For several tasks, make one table: Before from `preflight`, After from the last `finish`. The quota is the whole account's, so other agy use in between is included.
 
 Tell the user what was built, what you checked, what you changed in review, and the branch name. Merge into their branch or push only when they ask.
 

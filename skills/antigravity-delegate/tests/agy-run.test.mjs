@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { inScope, pickModel, toPattern, workerCap } from '../scripts/agy-run.mjs';
+import { inScope, pickModel, toPattern, workerCap, quotaTable } from '../scripts/agy-run.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const roots = [];
@@ -41,7 +41,10 @@ describe('agy-run', { concurrency: 4 }, () => {
     assert.match((await s.run(['finish', 'a', '--outcome', 'accepted'])).stderr, /Commit it first/);
     execFileSync('git', ['-C', s.tree, 'add', 'src/add.js']);
     execFileSync('git', ['-C', s.tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'add']);
-    assert.equal((await s.run(['finish', 'a', '--outcome', 'accepted'])).code, 0);
+    const done = await s.run(['finish', 'a', '--outcome', 'accepted']);
+    assert.equal(done.code, 0);
+    assert.match(done.stdout, /\| Quota \| Before \| After \| Used \| Resets \|/);
+    assert.match(done.stdout, /\| gemini 5h \| \d/);
     assert.ok(!existsSync(s.tree));
     assert.match(s.git('branch', '--list', 'agy/a'), /agy\/a/);
     const row = JSON.parse(readFileSync(join(s.home, 'ledger.jsonl'), 'utf8'));
@@ -177,4 +180,12 @@ test('patterns, scope, quota rules', () => {
   assert.equal(pickModel('coding', roles, quota(0.05, 0.5)).model, 'c');
   assert.throws(() => pickModel('coding', roles, quota(0.05, 0.1)), /do this one directly/);
   assert.deepEqual([workerCap(quota(0.7, 1)), workerCap(quota(0.35, 1)), workerCap(quota(0.1, 1)), workerCap(null)], [3, 2, 1, 1]);
+});
+
+test('quota table: use, a window that reset, missing data', () => {
+  const q = (left) => ({ gemini: { '5h': { left, resets: 'T' } } });
+  assert.equal(quotaTable(q(0.94), q(0.925))[2], '| gemini 5h | 94% | 92.5% | 1.5% | T |');
+  assert.match(quotaTable(q(0.1), q(1))[2], /window reset/);
+  assert.match(quotaTable(null, q(1))[2], /\| \? \| 100% \| \? \|/);
+  assert.deepEqual(quotaTable(q(1), null), ['quota unavailable']);
 });

@@ -32,6 +32,7 @@ Ask for the work as you normally would. With automatic use on, you do not need t
 3. **Check.** The launcher flags files changed outside the allowed list and re-runs the tests itself. It does not trust the worker's report or agy's exit code.
 4. **Fix.** Up to two follow-ups to the same worker, then Claude takes over.
 5. **Review.** Claude reads the whole diff and commits to a branch `agy/<id>`. Merging and pushing wait for you.
+6. **Quota.** You see your Antigravity quota before the work starts, and a before-and-after table when it ends.
 
 ## What to expect
 In two test sessions with ordinary requests (a CSV module and a command line tool, 236 and 419 lines with tests), Claude delegated both unasked. The worker's code passed its tests first time, and Claude still found and fixed a real mistake in each while reviewing. For the CSV module, Claude wrote 23% less output than when it did the same task alone, at about the same cost, and took 160 seconds instead of 90. So the gain on small features is modest; expect more from larger work and from running pieces in parallel, which has not been measured.
@@ -52,6 +53,9 @@ There is no telemetry, and the author receives nothing. See [PRIVACY.md](PRIVACY
 ## Safety
 - Workers write only inside their worktree and run only listed commands. Tests still run worker-written code as you, so keep production secrets out of worktrees.
 - `--dangerously-skip-permissions` and Auto mode are not used. Details: [`permissions.md`](skills/antigravity-delegate/references/permissions.md).
+
+## Script-free edition
+[`directory/antigravity-delegate-lite`](directory/antigravity-delegate-lite) is a smaller plugin with written instructions only, made for Anthropic's plugin directory. It has no launcher, model updates or automatic use. Install one or the other, not both.
 
 ## Second skill: `antigravity-digest`
 Gemini reads large PDFs (guidelines, manuals, papers) into page-cited digests, scripts check the numbers against the source, and Claude writes the summary or slides. It has a clinical-guideline mode. Everything the worker reads goes to Google, so keep patient identifiers out. It needs `pdftotext` (part of Git for Windows; `brew install poppler`; `apt install poppler-utils`). See its [`SKILL.md`](skills/antigravity-digest/SKILL.md).

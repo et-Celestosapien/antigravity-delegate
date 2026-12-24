@@ -68,6 +68,19 @@ export function readQuota() {
   } catch { return null; }
 }
 
+const percent = (n) => `${+(100 * n).toFixed(1)}%`;
+
+// Quota is per account, so anything else that ran in between is counted too.
+export function quotaTable(before, after) {
+  if (!after) return ['quota unavailable'];
+  return ['| Quota | Before | After | Used | Resets |', '|---|---|---|---|---|',
+    ...Object.entries(after).flatMap(([pool, windows]) => Object.entries(windows).map(([name, b]) => {
+      const was = before?.[pool]?.[name]?.left;
+      const used = was === undefined ? '?' : b.left > was ? 'window reset' : percent(was - b.left);
+      return `| ${pool} ${name} | ${was === undefined ? '?' : percent(was)} | ${percent(b.left)} | ${used} | ${b.resets ?? '-'} |`;
+    }))];
+}
+
 const lowest = (pool) => Math.min(...Object.values(pool ?? {}).map((b) => b.left));
 
 export function pickModel(role, roles, quota) {
@@ -238,10 +251,11 @@ async function start(id, o) {
 
   const role = o.model ? null : o.role ?? 'coding';
   let model = o.model;
+  const quota = readQuota();
   if (role) {
     const db = await loadModels();
     if (db.warning) warnings.push(db.warning);
-    const pick = pickModel(role, db.roles, readQuota());
+    const pick = pickModel(role, db.roles, quota);
     model = pick.model;
     if (pick.note) warnings.push(pick.note);
   }
@@ -249,7 +263,7 @@ async function start(id, o) {
   const run = {
     id, repo, base, branch: `agy/${id}`, worktree: join(dirname(repo), `${basename(repo)}-agy-${id}`), role, model, minutes,
     allow: o.allow.map(normalize), checks: o.check ?? [], commands, patterns: commands.map(toPattern), addDirs: (o['add-dir'] ?? []).map((d) => resolve(d)),
-    links, copies, conversation: null, fixRounds: 0, firstPass: false, seconds: 0, tokens: 0,
+    links, copies, quota, conversation: null, fixRounds: 0, firstPass: false, seconds: 0, tokens: 0,
   };
   git(repo, 'worktree', 'add', '-b', run.branch, run.worktree, base);
   save(run);
@@ -294,7 +308,7 @@ function finish(id, o) {
     lines: run.lines ?? 0, firstPass: run.firstPass, fixRounds: run.fixRounds, minutes: +(run.seconds / 60).toFixed(1), tokens: run.tokens,
   })}\n`);
   rmSync(statePath(run.repo, run.id));
-  return { finished: id, outcome: o.outcome, ...(keep ? { branch: run.branch, next: `git merge --no-ff ${run.branch}` } : {}) };
+  return { finished: id, outcome: o.outcome, ...(keep ? { branch: run.branch, next: `git merge --no-ff ${run.branch}` } : {}), quota: quotaTable(run.quota, readQuota()) };
 }
 
 async function preflight(o) {
