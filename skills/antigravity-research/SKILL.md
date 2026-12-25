@@ -129,7 +129,10 @@ Draft: verify before clinical use.
 
 What a trial did and did not show:
 - "No difference" only when the trial was completed and powered for that question. Otherwise "did not show a difference", with the reason (stopped early, target not reached, non-inferiority not established, a secondary outcome).
-- For each randomised trial give its harms and any early stopping, in the Short answer too when they bear on it.
+- For each randomised trial give its harms and any early stopping.
+- The Short answer covers every main outcome of the question, harms included, and names the trials that did not show a benefit beside those that did. An outcome no paper reports is named as such.
+- Every effect size names its outcome and, when the paper gives it, the follow-up in the same sentence. Call a trial small only with its number of patients.
+- A subgroup result carries its interaction test and the number of studies or patients behind it. Before you write that a treatment harms or fails a subgroup, compare it with the counts per arm in the paper; if they disagree or are missing, say so or leave it out.
 - A result that is not of all randomised patients says whose it is (resected, matched, subgroup).
 - A pooled result carries the population it pooled (histology, site): never "across histologies" from an analysis of one.
 - No superlative such as "the only" or "the largest" unless a paper says so.
