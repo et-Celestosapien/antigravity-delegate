@@ -11,8 +11,8 @@ import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 
 const HELP = `systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
 systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
-systematic dedupe <topic> [--merge <idA>,<idB>] [--keep-both <idA>,<idB>[,...] | <group>]   merges certain duplicates, lists the rest;
-                                                     --keep-both says that all those named are different papers`;
+systematic dedupe <topic> [--merge <idA>,<idB>[,...]] [--keep-both <idA>,<idB>[,...] | <group>]   merges certain duplicates, lists the rest;
+                                                     --merge says that all those named are one paper, --keep-both that all are different`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -85,7 +85,7 @@ function duplicates(topic, o) {
     const fullList = join('research', topic, 'duplicates.md');
     const flat = (s) => String(s ?? '-').replace(/\s+/g, ' ');
     writeFileSync(fullList, ['# Duplicates', '', '## Merged (undo: --keep-both <id>,<id>)', '', ...dups.map((r) => `- ${flat(line(r))}`), '',
-      '## Uncertain (answer: --merge <id>,<id>, or --keep-both <id>,<id>[,...])', '',
+      '## Uncertain (answer: --merge or --keep-both <id>,<id>[,...])', '',
       ...pairs.flatMap((p) => [`- ${p.why}`, ...p.records.map((r) => `  ${[r.id, r.title, r.authors, r.pubTypes.join(', '), r.year, r.journal, r.doi, r.pmid].map((v) => flat(v || '-')).join(' | ')}`)]),
       ...(groups.length ? ['', '## Large groups', '', howTo, '',
         ...groups.map((g) => `- ${g.group}: ${flat(g.shared)}: ${g.size} records: ${g.ids.join(', ')}\n  close: ${g.close}`)] : []), ''].join('\n'));

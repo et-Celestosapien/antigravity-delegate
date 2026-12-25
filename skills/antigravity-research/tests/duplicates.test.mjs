@@ -179,7 +179,7 @@ test('large groups that were not asked in full are named', () => {
   // All one paper, or every pair answered: nothing left unasked.
   assert.equal(findDuplicates(ids.map((id) => rec(id))).large, undefined);
   const keptBoth = ids.flatMap((a, i) => ids.slice(i + 1).map((b) => [a, b]));
-  assert.equal(findDuplicates(abstracts, { keptBoth }).large, undefined);
+  assert.equal(findDuplicates(abstracts, { answers: keptBoth.map((pair) => ({ same: false, ids: pair })) }).large, undefined);
 });
 
 test('the reason given is the one that joins a record to the one kept', () => {
@@ -225,9 +225,9 @@ test('more matching papers than are listed makes a named group', () => {
 test('an answer about many records covers every pair inside', () => {
   const ids = Array.from({ length: 25 }, (_, i) => `R${String(i).padStart(2, '0')}`);
   const abstracts = ids.map((id, i) => rec(id, { doi: '10.1000/s', title: `Abstract about subject ${i} of the meeting` }));
-  const f = findDuplicates(abstracts, { keptBoth: [ids] });
+  const f = findDuplicates(abstracts, { answers: [{ same: false, ids }] });
   assert.deepEqual(f, { certain: [], uncertain: [] });
-  const more = findDuplicates([...abstracts, rec('S', { doi: '10.1000/s', title: 'Abstract about subject 30 of the meeting' })], { keptBoth: [ids] });
+  const more = findDuplicates([...abstracts, rec('S', { doi: '10.1000/s', title: 'Abstract about subject 30 of the meeting' })], { answers: [{ same: false, ids }] });
   assert.ok(more.uncertain.length && more.uncertain.every((p) => p.includes('S')));
   assert.equal(more.large.length, 1);
 });
@@ -387,7 +387,7 @@ test('dedupe: --merge refuses opposite decisions, unknown ids, a registry entry,
   const r = await s.dedupe();
   assert.deepEqual([r.json.duplicates, r.json.uncertainPairs], [0, 1]);
   const before = s.state();
-  for (const [pair, why] of [[`${P},${E}`, /opposite decisions/], [`${P},none`, /unknown paper none/], [P, /two different/], [`${P},${P}`, /two different/], [`${P},CT-NCT03619213`, /registry/]]) {
+  for (const [pair, why] of [[`${P},${E}`, /opposite decisions/], [`${P},none`, /unknown paper none/], [P, /different ids/], [`${P},${P}`, /different ids/], [`${P},CT-NCT03619213`, /registry/]]) {
     const bad = await s.dedupe('--merge', pair);
     assert.equal(bad.code, 1, pair);
     assert.match(bad.err, why);
@@ -507,7 +507,7 @@ test('dedupe: --keep-both takes several ids, --merge takes back one pair of them
   assert.deepEqual([merged.json.duplicates, merged.json.uncertainPairs], [1, 0], merged.err);
   assert.match((await s.dedupe('--merge', `${P},${S}`)).err, /answered as different/);
   for (const bad of [P, `${P},${P}`, `${P},${E},${P}`, `${P},${E},none`]) assert.equal((await s.dedupe('--keep-both', bad)).code, 1, bad);
-  assert.equal((await s.dedupe('--merge', `${P},${E},${S}`)).code, 1);
+  assert.equal((await s.dedupe('--merge', `${P},${E},${S}`)).json.duplicates, 2);
 });
 
 test('dedupe: --keep-both takes back a group the merge gave, not one a person gave', async (t) => {
@@ -528,4 +528,84 @@ test('dedupe: --keep-both takes back a group the merge gave, not one a person ga
   await s.screen([{ id: a, include: true, group: 'NCT01234567' }]);
   await s.dedupe('--keep-both', `${a},${b}`);
   assert.equal(group(a), 'NCT01234567');
+});
+
+test('dedupe: many merges inside a closed group stay small and right, and each can be taken back', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('Embase', ...Array.from({ length: 25 }, (_, i) => SUPPLEMENT(i)));
+  const [group] = (await s.dedupe()).json.largeGroups;
+  await s.dedupe('--keep-both', group.group);
+  const size = () => JSON.stringify(s.state().answers).length;
+  const closed = size();
+  const { ids } = group;
+  for (let i = 0; i < 20; i++) {
+    // Ten pairs of their own, then each second one of them joins the pair before it: all three have to be named.
+    const r = await s.dedupe('--merge', i < 10 ? `${ids[2 * i]},${ids[2 * i + 1]}` : `${ids[2 * (i - 10)]},${ids[2 * (i - 10) + 1]},${ids[20 + ((i - 10) % 5)]}`);
+    if (i < 15) assert.equal(r.code, 0, `${i}: ${r.err}`); else assert.match(r.err, /answered as different/, `${i}`);
+  }
+  const { records, answers } = s.state();
+  assert.deepEqual(ids.slice(0, 2).map((id) => records[id].duplicateOf ?? id), [ids[0], ids[0]]);
+  assert.equal(Object.values(records).filter((r) => r.duplicateOf).length, 15);
+  assert.equal(answers.length, 16);
+  assert.ok(size() - closed < 15 * 150, `${size() - closed} more bytes`);
+  const undone = await s.dedupe('--keep-both', `${ids[0]},${ids[1]},${ids[20]}`);
+  assert.deepEqual([undone.json.duplicates, undone.json.uncertainPairs], [13, 0], undone.err);
+});
+
+test('dedupe: records answered as different can be merged, all in one answer, and kept apart again', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('PubMed', PM);
+  await s.imported('Embase', EMB);
+  await s.imported('Scopus', SCO);
+  await s.dedupe('--keep-both', `${P},${E},${S}`);
+  const apart = s.state().records;
+  await s.dedupe('--merge', `${P},${E}`);
+  const refused = await s.dedupe('--merge', `${P},${S}`);
+  assert.equal(refused.code, 1);
+  const command = refused.err.match(/systematic dedupe a --merge (\S+?)(?=[\s:]|$)/)?.[1];
+  assert.deepEqual(command?.split(',').sort(), [E, P, S].sort(), refused.err);
+  const merged = await s.dedupe('--merge', command);
+  assert.deepEqual([merged.code, merged.json.duplicates, merged.json.uncertainPairs], [0, 2, 0], merged.err);
+  const undone = await s.dedupe('--keep-both', `${P},${E},${S}`);
+  assert.deepEqual([undone.json.duplicates, undone.json.uncertainPairs], [0, 0], undone.err);
+  assert.deepEqual(s.state().records, apart);
+  // All three at once; then P and S taken apart: the earlier answer that P and E are one still stands, S stays by itself.
+  assert.equal((await s.dedupe('--merge', `${S},${E},${P}`)).json.duplicates, 2);
+  await s.dedupe('--keep-both', `${P},${S}`);
+  assert.deepEqual([E, S].map((id) => s.state().records[id].duplicateOf), [P, undefined]);
+  assert.equal((await s.dedupe('--merge', `${P},${E}`)).json.duplicates, 1);
+  for (const bad of [P, `${P},${P}`, `${P},none`]) assert.equal((await s.dedupe('--merge', bad)).code, 1, bad);
+});
+
+test('an answer that now contradicts itself merges nothing until a newer one decides', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('PubMed', PM);
+  await s.imported('Embase', EMB);
+  await s.imported('Scopus', SCO);
+  await s.dedupe('--merge', `${P},${E},${S}`);
+  await s.dedupe('--keep-both', `${P},${S}`);
+  // Which of the two E is was not said: both are asked.
+  assert.deepEqual([E, S].map((id) => s.state().records[id].duplicateOf), [undefined, undefined]);
+  assert.equal((await s.dedupe()).json.uncertainPairs, 2);
+  await s.dedupe('--merge', `${E},${S}`);
+  assert.equal(s.state().records[S].duplicateOf ?? s.state().records[E].duplicateOf, [E, S].find((id) => !s.state().records[id].duplicateOf));
+  assert.equal((await s.dedupe()).json.duplicates, 1);
+});
+
+test('an earlier answer that links a third record is not bridged in silence', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('PubMed', PM);
+  await s.imported('Embase', EMB);
+  await s.imported('Scopus', SCO);
+  await s.dedupe('--merge', `${E},${S}`);
+  await s.dedupe('--keep-both', `${P},${S}`);
+  // E with P would have to take S along (E = S was answered), and P with S was answered as different.
+  const before = s.state();
+  const refused = await s.dedupe('--merge', `${P},${E}`);
+  if (refused.code === 0) assert.equal(s.state().records[E].duplicateOf, P, 'accepted, so it must have happened');
+  else assert.deepEqual(s.state(), before);
 });
