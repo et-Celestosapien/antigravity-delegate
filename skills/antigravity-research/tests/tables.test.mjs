@@ -16,12 +16,12 @@ const fact = (value, quote) => ({ value, quote, ok: true });
 const none = fact('Not reported', '');
 const change = fact('adults ≥65 years', 'The change was -3.2 points in adults ≥65 years.');
 const form = (over = {}) => ({
-  id: 'MED-1', text: 'full', design: none, population: change, randomised: fact('120', 'randomly assigned 120 patients'), follow_up: none, funding: none,
+  id: 'MED-1', text: 'full', design: none, population: change, randomised: fact('120', 'randomly assigned 120 patients'), completion: none, follow_up: none, funding: none,
   arms: [{ name: 'drug', n: none, regimen: none }],
-  results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'drug vs placebo', finding: fact('49.4 vs 24.0 months, p<0.001', 'Median survival was 49.4 months with drug and 24.0 months with placebo (hazard ratio 0.66; p<0.001).') }],
+  results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'drug vs placebo', population: 'all randomised', finding: fact('49.4 vs 24.0 months, p<0.001', 'Median survival was 49.4 months with drug and 24.0 months with placebo (hazard ratio 0.66; p<0.001).') }],
   harms: [], limitations: [], ...over,
 });
-const form2 = () => form({ id: 'MED-2', text: 'abstract', randomised: fact('300', 'We enrolled 300 patients'), arms: [], results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'surgery', finding: fact('31.5 months', 'Median survival was 31.5 months with surgery') }] });
+const form2 = () => form({ id: 'MED-2', text: 'abstract', randomised: fact('300', 'We enrolled 300 patients'), arms: [], results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'surgery', population: 'resected', finding: fact('31.5 months', 'Median survival was 31.5 months with surgery') }] });
 
 const record = (id, over = {}) => ({
   id, pmid: id.slice(4), doi: `10.1/${id.toLowerCase()}`, title: `Trial ${'ABCDEFG'[id.slice(4) - 1]}`, authors: 'Müller A, Li B.', journal: 'J Test', year: '2021',
@@ -92,7 +92,26 @@ describe('commands', { concurrency: true }, () => {
     assert.equal(rows[0].arms, 'drug: n=120; UNVERIFIED');
     assert.deepEqual([rows[0].outcome, rows[0].finding, rows[0].checked], ['Survival', '49.4 vs 24.0 months, p<0.001', 'yes']);
     assert.match(rows[0].quote, /hazard ratio/);
+    assert.deepEqual(rows.map((x) => x.population), ['all randomised', '', 'resected', '']);
     assert.equal(rows[3].checked, 'not extracted: no text');
+  });
+
+  test('studies.md: a block per trial group in reference order, verified values only', async (t) => {
+    const harms = [{ event: 'Death', finding: fact('120', 'randomly assigned 120 patients') }];
+    const arms = [{ name: 'drug', n: fact('120', 'randomly assigned 120 patients'), regimen: { value: '7 mg', quote: 'x', ok: true } }];
+    const limitations = [fact('surgery alone', 'with surgery alone in total')];
+    const s = sandbox(t, {
+      records: [record('MED-1', { group: 'NEO', imageTables: 2 }), record('MED-2', { text: 'abstract', preprint: true }), record('MED-3', { text: 'none', group: 'NEO' })],
+      forms: { 'MED-1': form({ harms, arms }), 'MED-2': { ...form2(), limitations } },
+    });
+    assert.match((await s.run('tables')).out, /studies\.md/);
+    const text = s.read('studies.md');
+    assert.deepEqual(text.match(/^##+ .*$/gm), ['## NEO [1] [3]', '### [1] Trial A (2021)', '### [3] Trial C (2021)', '## [2]', '### [2] Trial B (2021)']);
+    const [one, three, two] = text.split(/^### /m).slice(1);
+    for (const line of ['Text: full text; 2 table(s) missing', 'Design: Not reported', 'Population: adults ≥65 years', 'Randomised: 120', 'Completion: Not reported', 'Follow-up: Not reported',
+      'Arm: drug: n=120; UNVERIFIED', 'Result: Survival, median; drug vs placebo; all randomised: 49.4 vs 24.0 months, p<0.001', 'Harm: Death: 120', 'Limitation: none extracted']) assert.ok(one.includes(`- ${line}\n`), one);
+    assert.match(three, /UNVERIFIED: not extracted: no text/);
+    assert.match(two, /- Text: abstract only; preprint\n[\s\S]*- Limitation: surgery alone\n/);
   });
 
   test('a fact that came from the follow-up is marked in the checked column', async (t) => {
@@ -104,11 +123,11 @@ describe('commands', { concurrency: true }, () => {
 
   test('a fact that fails is UNVERIFIED and its value is in no file, whatever the stored flag says', async (t) => {
     const stale = fact('88.8 months', 'Median survival was 49.4 months with drug');
-    const s = sandbox(t, { forms: { 'MED-1': form({ results: [{ outcome: 'Survival', main: true, timepoint: '7 years', comparison: 'drug', finding: stale }] }), 'MED-2': form2() } });
+    const s = sandbox(t, { forms: { 'MED-1': form({ results: [{ outcome: 'Survival', main: true, timepoint: '7 years', comparison: 'drug', population: '77 treated', finding: stale }] }), 'MED-2': form2() } });
     const r = await s.run('tables');
     assert.equal(r.code, 0, r.err);
     const [row] = s.csv('evidence.csv');
-    assert.deepEqual([row.finding, row.quote, row.timepoint], ['UNVERIFIED', '', 'UNVERIFIED']);
+    assert.deepEqual([row.finding, row.quote, row.timepoint, row.population], ['UNVERIFIED', '', 'UNVERIFIED', 'UNVERIFIED']);
     assert.match(row.checked, /not in the quote/);
     for (const f of ['evidence.csv', 'excluded.csv', 'references.md', 'search-log.md']) assert.doesNotMatch(s.read(f), /88\.8/);
     assert.doesNotMatch(r.out, /88\.8/);
@@ -201,6 +220,106 @@ From 1 search, 2 papers were found and 2 included.
     assert.match(r.out, /\| Quota \| Before \| After \| Used \| Resets \|/);
     assert.match(r.out, /\| gemini weekly \| 95% \| 90% \| 5% \|/);
     assert.match(r.out.trim().split('\n').at(-1), /^\| claude/);
+  });
+
+  const AUDITED = `# Review
+
+## Short answer
+Survival was 49.4 months with drug [1]. Both trials
+report survival [1, 2].
+
+## Limits
+A search found more.
+`;
+  const auditSandbox = async (t, replies, over) => {
+    const s = sandbox(t, over);
+    assert.equal((await s.run('tables')).code, 0);
+    s.put('summary.md', AUDITED);
+    const log = join(s.root, 'log.jsonl');
+    const reply = (audit, more) => writeFileSync(join(s.root, 'replies.json'), JSON.stringify({ audit, ...more }));
+    reply(replies);
+    const env = { FAKE_LOG: log, FAKE_REPLIES: join(s.root, 'replies.json'), AGY_MODELS_SOURCE: here('../../antigravity-delegate/tests/catalog.json') };
+    const audit = (more) => s.run('audit', { ...env, ...more });
+    const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []);
+    return { ...s, audit, reply, calls };
+  };
+  const judged = (number, verdict = 'supported', quote = 'randomly assigned 120 patients') => ({ number, verdict, reason: `because ${number}`, quote });
+  const both = (first, second, omissions = []) => ({ statements: [first, second].filter(Boolean), omissions });
+  // One reply serves every paper: quotes are from paper 1 only.
+  const one = (statements, omissions) => ({ statements, omissions: omissions ?? [] });
+
+  test('audit: every cited paper gets its sentences; only what is not plainly supported is printed', async (t) => {
+    const omissions = Array.from({ length: 7 }, (_, i) => ({ what: `harm ${i}`, quote: i ? 'Grade 3 events were common' : 'nobody ever wrote this' }));
+    const s = await auditSandbox(t, one([judged(1, 'overstated'), judged(2)], omissions), { papers: { 'MED-1': PAPER_1, 'MED-2': `${PAPER_2}\nrandomly assigned 120 patients` } });
+    const r = await s.audit();
+    assert.equal(r.code, 0, r.err); // verdicts and omissions are not failures
+    const [a, b] = s.calls().sort((x, y) => x.paper.length === y.paper.length ? 0 : x.paper.startsWith('We randomly') ? -1 : 1);
+    assert.equal(s.calls().length, 2);
+    assert.match(a.prompt, /This paper is \[1\]/);
+    assert.match(a.prompt, /1\. line 4, under "Short answer": Survival was 49\.4 months with drug \[1\]\.\n2\. line 4, under "Short answer": Both trials report survival \[1, 2\]\./);
+    assert.match(a.prompt, /only its part/);
+    assert.match(b.prompt, /abstract/);
+    assert.doesNotMatch(b.prompt, /49\.4/);
+    assert.match(r.out, /^line 4 \[1\]: overstated: because 1 Quote: "randomly assigned 120 patients"\n  Survival was 49\.4 months with drug \[1\]\.$/m);
+    assert.doesNotMatch(r.out, /because 2/);
+    assert.match(r.out, /^omission \[1\]: harm 0 Quote not found: "nobody ever wrote this"$/m);
+    assert.match(r.out, /^omission \[1\]: harm 4 Quote: /m);
+    assert.doesNotMatch(r.out, /harm 5/);
+    assert.match(r.out, /^2 statement\(s\) checked/m);
+  });
+
+  test('audit: a bad quote is shown, "not in this paper" may have none, unchanged sentences are not judged again', async (t) => {
+    const s = await auditSandbox(t, one([judged(1, 'supported', 'survival doubled with drug'), judged(2, 'not in this paper', '')]), { records: [record('MED-1'), record('MED-2', { text: 'none' })] });
+    const r = await s.audit();
+    assert.equal(r.code, 1);
+    assert.match(r.out, /MED-2: failed: .*no text/);
+    assert.match(r.out, /^line 4 \[1\]: supported: because 1 Quote not found: "survival doubled with drug"$/m);
+    assert.match(r.out, /^line 4 \[1\]: not in this paper: because 2\n/m);
+    s.put('summary.md', AUDITED.replace('report survival [1, 2]', 'report it [1]'));
+    s.reply(one([judged(1, 'wrong')]));
+    const again = await s.audit();
+    assert.equal(again.code, 0, again.err);
+    const { prompt } = s.calls()[1];
+    assert.match(prompt, /1\. line 4.*report it/);
+    assert.doesNotMatch(prompt, /\d\. line 4.*Survival was 49\.4/);
+    assert.match(prompt, /Survival was 49\.4/);
+    assert.match(again.out, /supported: because 1 Quote not found[\s\S]*wrong: because 1 Quote: /);
+    await s.audit();
+    assert.equal(s.calls().length, 2);
+    s.put('papers/MED-1.txt', `${PAPER_1}\nnew text`);
+    s.reply(one([judged(1), judged(2)]));
+    const clean = await s.audit();
+    assert.equal(s.calls().length, 3);
+    assert.equal(clean.out.trim(), '2 statement(s) checked against 1 paper(s): no problems found');
+  });
+
+  test('audit: a removed sentence redoes the omissions; a stopped or failed run resumes', async (t) => {
+    const s = await auditSandbox(t, one([judged(1), judged(2)]), { records: [record('MED-1'), record('MED-2', { text: 'none' })] });
+    const low = await s.audit({ FAKE_GEMINI: '0.05' });
+    assert.equal(low.code, 1);
+    assert.match(low.out, /MED-1: not started: Gemini quota.*run audit again later/);
+    s.reply(one([judged(1)]));
+    assert.match((await s.audit()).out, /MED-1: failed: the worker did not judge every statement/);
+    s.reply(one([judged(1), judged(2)]));
+    await s.audit();
+    assert.equal(s.calls().length, 2);
+    s.put('summary.md', '# Review\n\n## Short answer\nSurvival was 49.4 months with drug [1].\n');
+    s.reply(one([]));
+    assert.equal((await s.audit()).code, 0);
+    assert.equal(s.calls().length, 3);
+  });
+
+  test('finish: says whether the present sentences were audited and which papers are never cited', async (t) => {
+    const s = await auditSandbox(t, one([judged(1)]), { records: [record('MED-1'), record('MED-2', { text: 'abstract' })] });
+    s.put('summary.md', '# R\n\nSurvival was 49.4 months [1].\n');
+    const before = await s.run('finish');
+    assert.equal(before.code, 0, before.out);
+    assert.match(before.out, /^audit: not run on the present sentences of \[1\]/m);
+    assert.match(before.out, /^not cited in summary\.md: \[2\] MED-2$/m);
+    await s.audit();
+    assert.match((await s.run('finish')).out, /^audit: run on the present sentences$/m);
+    s.put('summary.md', '# R\n\nMedian survival was 49.4 months [1].\n');
+    assert.match((await s.run('finish')).out, /^audit: not run/m);
   });
 
   test('finish: unknown citations and unsupported numbers, all at once, with line and text', async (t) => {

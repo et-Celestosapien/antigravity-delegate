@@ -19,7 +19,8 @@ else if (args[0] === 'usage') {
   if (log) appendFileSync(log, `${JSON.stringify({ args, cwd: process.cwd(), file, prompt: read(file), paper, known: read('known.txt') })}\n`);
   const turn = log ? readFileSync(log, 'utf8').trim().split('\n').length : 0;
   const denied = replies.denied === true || replies.denied?.includes(turn); // true, or the numbers of the refused turns
-  const data = JSON.parse(value('--json-schema')).properties.papers ? replies.search : args.includes('--conversation') ? replies.followup ?? { corrections: [] } : replies.form;
+  const asked = JSON.parse(value('--json-schema')).properties;
+  const data = asked.papers ? replies.search : asked.statements ? replies.audit : args.includes('--conversation') ? replies.followup ?? { corrections: [] } : replies.form;
   const broken = replies.failOn?.some((w) => paper.includes(w));
   console.log(JSON.stringify({ conversation_id: 'c1', status: 'SUCCESS', usage: { total_tokens: args.includes('--conversation') ? 200 : 100 }, ...(denied ? { denied_actions: [{ action: 'command' }] } : { structured_output: data }), ...(broken ? { finished_reason: 'print_timeout' } : {}) }));
 }

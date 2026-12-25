@@ -24,9 +24,9 @@ const none = fact('Not reported', '');
 const survival = fact('49.4 vs 24.0 months', 'Median survival was 49.4 months with drug and 24.0 months with placebo');
 const bad = fact('49.4 months', 'Median survival reached 49.4 months');
 const form = (finding = survival) => ({
-  design: none, population: none, randomised: fact('120', 'randomly assigned 120 patients'), follow_up: none, funding: none,
+  design: none, population: none, randomised: fact('120', 'randomly assigned 120 patients'), completion: none, follow_up: none, funding: none,
   arms: [{ name: 'drug', n: none, regimen: none }],
-  results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'drug vs placebo', finding }],
+  results: [{ outcome: 'Survival', main: true, timepoint: 'median', comparison: 'drug vs placebo', population: 'all randomised', finding }],
   harms: [], limitations: [],
 });
 const IDS = ['MED-1', 'MED-2', 'MED-3'];
@@ -64,7 +64,7 @@ describe('workers', { concurrency: true }, () => {
     const s = sandbox(t, { records: ['MED-1'] });
     const r = await s.run('extract');
     assert.equal(r.code, 0, r.err);
-    assert.equal(r.out.trim(), 'MED-1: 8/8 facts ok');
+    assert.equal(r.out.trim(), 'MED-1: 9/9 facts ok');
     const [call] = s.calls();
     assert.ok(relative(s.root, call.cwd).startsWith('..'));
     assert.ok(!relative(tmpdir(), call.cwd).startsWith('..'));
@@ -88,7 +88,7 @@ describe('workers', { concurrency: true }, () => {
   test('one bad quote gets one follow-up in the same conversation; a fix is kept', async (t) => {
     const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: corrections(fix(1)) } });
     const r = await s.run('extract');
-    assert.equal(r.out.trim(), 'MED-1: 8/8 facts ok');
+    assert.equal(r.out.trim(), 'MED-1: 9/9 facts ok');
     const [first, second, ...more] = s.calls();
     assert.equal(more.length, 0);
     assert.equal(value(second, '--conversation'), 'c1');
@@ -108,7 +108,7 @@ describe('workers', { concurrency: true }, () => {
     const followup = corrections(fix(0), fix(3), fix(2), fix(1, fact('two groups', 'patients to two groups')), fix(2));
     const s = sandbox(t, { records: ['MED-1'], replies: { form: first, followup } });
     const r = await s.run('extract');
-    assert.match(r.out, /^MED-1: 7\/8 facts ok; results\[0\]\.finding \(Survival, median\): quote is not in the paper$/m);
+    assert.match(r.out, /^MED-1: 8\/9 facts ok; results\[0\]\.finding \(Survival, median\): quote is not in the paper$/m);
     const saved = s.read('extract/MED-1.json');
     assert.deepEqual(saved.design, { ...fact('two groups', 'patients to two groups'), corrected: true, ok: true });
     assert.deepEqual([saved.results[0].finding.value, saved.results[0].finding.quote, saved.arms[0].name, saved.randomised.value], [bad.value, bad.quote, 'drug', '120']);
@@ -119,7 +119,7 @@ describe('workers', { concurrency: true }, () => {
     for (const [followup, out] of replies) {
       const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup } });
       const r = await s.run('extract');
-      assert.match(r.out, /7\/8 facts ok/);
+      assert.match(r.out, /8\/9 facts ok/);
       assert.match(r.out, out);
       assert.equal(s.calls().length, 2);
       const { finding } = s.read('extract/MED-1.json').results[0];
@@ -130,18 +130,18 @@ describe('workers', { concurrency: true }, () => {
   test('"Not reported" does not replace a failed value', async (t) => {
     const s = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: corrections(fix(1, none)) } });
     const r = await s.run('extract');
-    assert.match(r.out, /7\/8 facts ok/);
+    assert.match(r.out, /8\/9 facts ok/);
     assert.deepEqual(s.read('extract/MED-1.json').results[0].finding, { ...bad, ok: false, why: 'quote is not in the paper; the worker then said it is not reported' });
   });
 
   test('one refused shell command: the turn is started again by itself', async (t) => {
     const first = sandbox(t, { records: ['MED-1'], replies: { form: form(), denied: [1] } });
-    assert.equal((await first.run('extract')).out.trim(), 'MED-1: 8/8 facts ok');
+    assert.equal((await first.run('extract')).out.trim(), 'MED-1: 9/9 facts ok');
     assert.deepEqual(first.calls().map((c) => c.args.includes('--conversation')), [false, false]);
     assert.equal(first.read('extract/MED-1.json').tokens, 200);
 
     const later = sandbox(t, { records: ['MED-1'], replies: { form: form(bad), followup: corrections(fix(1)), denied: [2] } });
-    assert.equal((await later.run('extract')).out.trim(), 'MED-1: 8/8 facts ok');
+    assert.equal((await later.run('extract')).out.trim(), 'MED-1: 9/9 facts ok');
     const [, refused, again, ...more] = later.calls();
     assert.equal(more.length, 0);
     assert.equal(value(again, '--conversation'), 'c1');
@@ -154,13 +154,13 @@ describe('workers', { concurrency: true }, () => {
     const first = await s.run('extract');
     assert.equal(first.code, 1);
     assert.equal(s.calls().length, 3);
-    assert.match(first.out, /^MED-1: 8\/8 facts ok\nMED-2: failed: .*print_timeout\nMED-3: failed: /m);
+    assert.match(first.out, /^MED-1: 9\/9 facts ok\nMED-2: failed: .*print_timeout\nMED-3: failed: /m);
     assert.match(first.err, /^research: 2 paper\(s\) not extracted.*\n$/);
     s.reply({ form: form() });
     const again = await s.run('extract');
     assert.equal(again.code, 0, again.err);
     assert.deepEqual(s.calls().slice(3).map((c) => c.paper.split('\n')[0]).sort(), ['MED-2', 'MED-3']);
-    assert.match(again.out, /MED-1: 8\/8 facts ok/);
+    assert.match(again.out, /MED-1: 9\/9 facts ok/);
     const review = s.read('review.json');
     review.records['MED-1'].text = 'pdf';
     review.records['MED-2'].status = 'excluded';
@@ -169,6 +169,39 @@ describe('workers', { concurrency: true }, () => {
     await s.run('extract');
     assert.equal(s.calls().length, 6);
     assert.equal(s.read('extract/MED-1.json').text, 'pdf');
+  });
+
+  test('the worker is told about completion, populations, arms in a comparison and harms', async (t) => {
+    const s = sandbox(t, { records: ['MED-1'] });
+    await s.run('extract');
+    const [{ prompt, args }] = s.calls();
+    for (const part of [/completion: .*stopped early.*non-inferiority/, /population says .*all randomised, treated, resected, matched/, /three or more arms.*exactly the arms/i, /every serious or grade 3 or worse.*differs between the arms/]) assert.match(prompt, part);
+    const { properties } = JSON.parse(value({ args }, '--json-schema'));
+    assert.ok(properties.completion && properties.results.items.required.includes('population'));
+  });
+
+  test('a form from before completion and population is named, not counted, and redone by extract', async (t) => {
+    const s = sandbox(t, { records: ['MED-1'] });
+    await s.run('extract');
+    const { completion, ...old } = s.read('extract/MED-1.json');
+    for (const r of old.results) delete r.population;
+    s.put('research/a/extract/MED-1.json', old);
+    const review = s.read('review.json');
+    review.records['MED-1'].ref = 1;
+    s.put('research/a/review.json', review);
+    s.put('research/a/summary.md', '# R\n\nMedian survival was 49.4 months [1].\n');
+    const verify = await s.run('verify');
+    assert.match(verify.out, /MED-1: failed: .*older form.*run extract/);
+    assert.match((await s.run('tables')).out, /\[1\] MED-1: .*older form.*run extract/);
+    assert.match((await s.run('finish')).out, /not extracted or UNVERIFIED/);
+    const low = await s.run('extract', { FAKE_GEMINI: '0.05' });
+    assert.match(low.out, /MED-1: not started/);
+    assert.equal('completion' in s.read('extract/MED-1.json'), false);
+    const r = await s.run('extract');
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.trim(), 'MED-1: 9/9 facts ok; redone, its form was an older one');
+    assert.equal(s.calls().length, 2);
+    assert.ok(s.read('extract/MED-1.json').completion);
   });
 
   test('tables that are images are named to the worker and counted in the form', async (t) => {
@@ -210,7 +243,7 @@ describe('workers', { concurrency: true }, () => {
     s.put('research/a/extract/MED-1.json', saved);
     const r = await s.run('verify');
     assert.equal(r.code, 0, r.err);
-    assert.equal(r.out.trim(), 'MED-1: 7/8 facts ok; randomised: not in the quote: 121');
+    assert.equal(r.out.trim(), 'MED-1: 8/9 facts ok; randomised: not in the quote: 121');
     const after = s.read('extract/MED-1.json');
     assert.deepEqual([after.results[0].finding.ok, after.results[0].finding.why, after.randomised.ok], [true, undefined, false]);
     assert.equal(s.calls().length, 2);

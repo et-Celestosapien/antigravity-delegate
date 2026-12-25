@@ -12,13 +12,13 @@ On Windows run these commands with the Bash tool and single-quote `--query`: Win
 ## Before you start
 - **What this is.** A quick evidence review. If the user wants a full systematic review for publication, say that this version makes a quick evidence review only, and ask whether that helps. Never call the result systematic.
 - **Not clinical advice.** A question about one patient is not for this skill. A general question behind it can be reviewed.
-- **Confidentiality.** Search terms go to Europe PMC and Google; the question and the paper text go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
+- **Confidentiality.** Search terms go to Europe PMC and Google; the question, the paper text and the summary's sentences go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
 
 ## When the user sees the quota
 The user cannot see command output, and a table left in it does not exist for them. Copy the whole table, its `Before` heading unchanged, into your own reply text:
 1. **First message:** the table `start` prints, sent before you run anything else.
 2. **Approval message** (step 5): the same table again, at the top.
-3. **End of the last reply:** the before-and-after table `finish` prints. It closes the reply, with nothing after it.
+3. **End of the last reply:** the before-and-after table the last `finish` prints. It closes the reply, with nothing after it.
 
 If the review stops early (low quota, a failure, the user cancels), run `finish` anyway: it prints the table even when `summary.md` is missing. End with that table.
 
@@ -82,8 +82,8 @@ This puts its text into the review. A PDF text layer can lose symbols (µ, ≥) 
 ```
 research extract <topic>
 ```
-Up to three Gemini workers, one paper each. Run it in the background. Each line reports how many facts passed the check and which failed.
-- A failed worker: run `extract` again; finished papers are not redone. To redo one, delete `extract/<id>.json`.
+Up to three Gemini workers, one paper each. Each line reports how many facts passed the check and which failed. `extract` and `audit` (step 9) can take over 10 minutes for 25 papers: run them in the background with the longest timeout; rerunning continues where it stopped.
+- A failed worker: run `extract` again; finished papers are not redone. To redo one, delete `extract/<id>.json`. A form `made with an older form` is redone by `extract` by itself, and edits made in it by hand are lost.
 - Gemini quota under 10%: nothing new starts (`websearch` too). Stop, tell the user when it resets, and that the same command will continue.
 
 ## 7. Read
@@ -93,7 +93,7 @@ A quote can be copied correctly and still be read wrongly, and the script cannot
 - every main outcome given as "Not reported", or missing from the form: look for it in the paper;
 - every failed fact that matters.
 
-Check the arm, the direction (which group did better), the timepoint, the population (whole group or subgroup), negation ("not significant"), units, and "less than" or "at least" written in words. If a form is wrong or incomplete, edit `extract/<id>.json` (value and an exact quote; outcome, timepoint and comparison are plain text), then:
+Check the arm, the direction (which group did better), the timepoint, the population (each result's `population`: randomised, treated, resected, matched, subgroup), negation ("not significant"), units, and "less than" or "at least" written in words. If a form is wrong or incomplete, edit `extract/<id>.json` (value and an exact quote; outcome, timepoint, comparison and population are plain text), then:
 ```
 research verify <topic>
 ```
@@ -102,7 +102,7 @@ research verify <topic>
 ```
 research tables <topic>
 ```
-writes `evidence.csv`, `excluded.csv`, `references.md` and `search-log.md`. Run it again after any later change. Then write `research/<topic>/summary.md` from the checked facts:
+writes `studies.md`, `evidence.csv`, `excluded.csv`, `references.md` and `search-log.md`. Run it again after any later change. Then write `research/<topic>/summary.md` from `studies.md`, which holds each trial's design, completion, arms, results with their populations, harms and limitations, verified values only:
 ```
 # Quick evidence review: <topic>
 ## Question
@@ -115,20 +115,34 @@ Draft: verify before clinical use.
 ```
 - What the studies show: per trial group, design, patients, results with intervals and p-values, harms. Mark preprint and abstract-only evidence.
 - Disagreements: side by side, each with its source. Do not pool or average.
-- Limits: quick review, not systematic; Europe PMC and one web search only; screening by AI, one pass; papers read as abstract only, not extracted, or with missing tables.
+- Limits: quick review, not systematic; Europe PMC and one web search only; screening by AI, one pass; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
 - References: copy the entries from `references.md`, keeping their numbers.
+
+What a trial did and did not show:
+- "No difference" only when the trial was completed and powered for that question. Otherwise "did not show a difference", with the reason (stopped early, target not reached, non-inferiority not established, a secondary outcome).
+- For each randomised trial give its harms and any early stopping, in the Short answer too when they bear on it.
+- A result that is not of all randomised patients says whose it is (resected, matched, subgroup).
+- A pooled result carries the population it pooled (histology, site): never "across histologies" from an analysis of one.
+- No superlative such as "the only" or "the largest" unless a paper says so.
+
+The check:
 - **Every number needs a citation mark in its own sentence**, using the numbers in `references.md`. Give one study's numbers per sentence: with two marks in a sentence, the check cannot tell which study a number belongs to. Exception: this review's counts (searches, records found, excluded, included) go in a sentence without a mark.
 - Write numbers as the papers print them: no calculated differences, conversions or rounding. Never spell a result in words to get past the check.
 - Square brackets are for citation marks only, such as [1], [2, 3] or [1-3].
 - Keep search dates out; they are in `search-log.md`.
 
-## 9. Finish
+## 9. Check
 ```
 research finish <topic>
+research audit <topic>
+research finish <topic>
 ```
-It checks that each number is in a verified fact of the paper cited. Fix the summary (or the form, then `verify` and `tables`) and rerun until it is clean; only then tell the user the review is done. A clean result does not show that a number is attached to the right arm, so read your summary once against step 7.
+1. `finish` checks that each number is in a verified fact of the paper cited. Fix the summary (or the form, then `verify` and `tables`) and rerun until it is clean. It does not show that a sentence says what the paper says.
+2. `audit`: for each cited paper one Gemini worker judges the sentences that cite it and names up to 5 omissions. It prints what is not plainly supported, by summary line.
+3. Judge each finding and omission against the passage in `papers/<id>.txt`: Gemini can be wrong, and `Quote not found` means it may have made the passage up. Correct the summary where the paper bears it out.
+4. `finish` again, until it is clean. It also names sentences not yet audited (run `audit` again: only changed sentences are judged) and included papers never cited (use them or name them under Limits).
 
-The last reply gives the short answer, the file locations, what could not be verified or read, that it is a draft to verify before clinical use, and then the quota table from `finish`, last.
+The last reply gives the short answer, the file locations, what could not be verified or read, that it is a draft to verify before clinical use, and then the quota table from the last `finish`, last.
 
 ## If it stops midway
 Run the same command again: state is saved and finished papers are kept. In a new session, start with `research list <topic>`.

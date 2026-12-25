@@ -129,6 +129,12 @@ export function amounts(s) {
   return all.flatMap((t, i) => (isNumber(t) ? [percent[i] ? `${t}%` : t] : []));
 }
 
+// Why a quote cannot be used, or null when it stands in the text word for word.
+export function quoteFault(quote, text) {
+  if (String(quote).split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length < 3) return 'quote is missing or under three words';
+  return holds(tokens(text), tokens(quote)) ? null : 'quote is not in the paper';
+}
+
 export function checkFact(fact, text) {
   const value = String(fact.value ?? '').trim();
   const quote = String(fact.quote ?? '');
@@ -136,9 +142,9 @@ export function checkFact(fact, text) {
   // Its quote is never checked, so it is not kept.
   if (/^not reported\.?$/i.test(value)) return { ...fact, quote: '', ok: true };
   if (!value) return fail('no value');
-  if (quote.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length < 3) return fail('quote is missing or under three words');
+  const fault = quoteFault(quote, text);
+  if (fault) return fail(fault);
   const quoted = tokens(quote);
-  if (!holds(tokens(text), quoted)) return fail('quote is not in the paper');
   const wanted = tokens(value);
   if (!wanted.some(isNumber)) return holds(quoted, wanted) ? { ...fact, ok: true } : fail('value is not in the quote');
   const absent = wanted.filter((t) => (isNumber(t) || UNITS.has(t)) && !quoted.includes(t));

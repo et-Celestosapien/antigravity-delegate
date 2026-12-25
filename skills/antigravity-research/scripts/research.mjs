@@ -4,14 +4,15 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
-import { buildTables, checkSummary, included } from './tables.mjs';
-import { paperText } from './text.mjs';
-import { FORM, checkForm, extractPaper, fits, searchWeb, summary } from './workers.mjs';
+import { buildTables, checkSummary, claims, included } from './tables.mjs';
+import { paperText, quoteFault } from './text.mjs';
+import { FORM, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, summary } from './workers.mjs';
 
 const HELP = `research start <topic> --question <file.json> [--anywhere]   from the project folder; a temporary one needs --anywhere
 research search <topic> --query <Europe PMC query> [--max 100]
@@ -25,7 +26,8 @@ research websearch <topic>
 research extract <topic>
 research verify <topic>
 research tables <topic>
-research finish <topic>                              checks summary.md`;
+research audit <topic>                               Gemini checks the cited sentences of summary.md against each paper
+research finish <topic>                              checks summary.md; names unaudited sentences and uncited papers`;
 const MAX_INCLUDED = 30;
 const STATUSES = ['candidate', 'included', 'excluded'];
 const VAGUE = /low(er)?[\s-]*priority|not\s+directly\s+relevant|less\s+relevant|quick\s+review/i;
@@ -349,11 +351,13 @@ function paperOf(topic, id) {
   return readFileSync(paperFile(topic, id), 'utf8');
 }
 // A form that cannot be read is never overwritten: it may hold corrections made by hand.
-function readForm(topic, id) {
+// An older one is: with `redo` it counts as absent, otherwise it is named.
+function readForm(topic, id, redo = false) {
   const file = formFile(topic, id);
   if (!existsSync(file)) return null;
   let saved;
   try { saved = readJsonFile(file); } catch (error) { fail(`${file} is not valid JSON (${error.message}): fix or delete it`); }
+  if (olderForm(saved)) return redo ? null : fail('the form was made with an older form: run extract');
   if (!fits(saved, FORM)) fail(`${file} does not fit the form: fix or delete it`);
   return saved;
 }
@@ -368,16 +372,8 @@ function report(lines, failed, what) {
   return [...lines, ...failed].join('\n') || 'no papers';
 }
 
-async function extract(topic) {
-  const review = load(topic);
-  mkdirSync(join(folder(topic), 'extract'), { recursive: true });
-  const lines = []; const failed = []; const queue = [];
-  for (const record of readable(review)) {
-    try {
-      const saved = readForm(topic, record.id);
-      if (saved?.text === record.text) lines.push(summary({ ...saved, id: record.id })); else queue.push(record);
-    } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
-  }
+// Up to three workers over the queue, each job one paper; nothing new starts when the Gemini quota is low.
+async function lanes(queue, command, failed, work) {
   let stopped = null;
   const model = queue.length ? await workerModel() : null;
   const lane = async (number) => {
@@ -385,16 +381,30 @@ async function extract(topic) {
       const quota = readQuota();
       stopped = lowGemini(quota);
       if (stopped || number >= workerCap(quota)) return;
-      const record = queue.shift();
-      try {
-        const { saved, note } = await extractPaper({ record, text: paperOf(topic, record.id), model });
-        writeJson(formFile(topic, record.id), saved);
-        lines.push([summary(saved), note].filter(Boolean).join('; '));
-      } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
+      const job = queue.shift();
+      try { await work(job, model); } catch (error) { failed.push(`${job.record.id}: failed: ${oneLine(error)}`); }
     }
   };
   await Promise.all([0, 1, 2].map(lane));
-  if (queue.length) failed.push(`${queue.map((r) => r.id).join(', ')}: not started: ${stopped}; run extract again later`);
+  if (queue.length) failed.push(`${queue.map((j) => j.record.id).join(', ')}: not started: ${stopped}; run ${command} again later`);
+}
+
+async function extract(topic) {
+  const review = load(topic);
+  mkdirSync(join(folder(topic), 'extract'), { recursive: true });
+  const lines = []; const failed = []; const queue = [];
+  for (const record of readable(review)) {
+    try {
+      const saved = readForm(topic, record.id, true);
+      if (saved?.text === record.text) lines.push(summary({ ...saved, id: record.id }));
+      else queue.push({ record, older: !saved && existsSync(formFile(topic, record.id)) });
+    } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
+  }
+  await lanes(queue, 'extract', failed, async ({ record, older }, model) => {
+    const { saved, note } = await extractPaper({ record, text: paperOf(topic, record.id), model });
+    writeJson(formFile(topic, record.id), saved);
+    lines.push([summary(saved), older && 'redone, its form was an older one', note].filter(Boolean).join('; '));
+  });
   return report(lines.sort(), failed.sort(), 'not extracted');
 }
 
@@ -440,6 +450,89 @@ function tables(topic) {
     ...papers.filter((p) => p.why).map((p) => `not extracted: [${p.record.ref}] ${p.record.id}: ${p.why}`)].join('\n');
 }
 
+const auditFile = (topic, id) => join(folder(topic), 'audit', `${id}.json`);
+// A finding belongs to the exact sentence under its heading, not to a line number.
+const keyOf = (s) => `${s.under}\n${s.text}`;
+
+// What is saved for one paper against what the summary and the paper say now.
+function auditState(topic, record, mine) {
+  const text = paperOf(topic, record.id);
+  const paper = createHash('sha256').update(text).digest('hex');
+  let saved = null;
+  try { saved = readJsonFile(auditFile(topic, record.id)); } catch { /* none, or unreadable: audit again */ }
+  if (saved?.paper !== paper) saved = null;
+  const sentences = [...new Set(mine.map(keyOf))].sort();
+  const judge = mine.filter((s, i) => !saved?.findings[keyOf(s)] && mine.findIndex((o) => keyOf(o) === keyOf(s)) === i);
+  // The omissions were named against one set of sentences, so a removed one counts too.
+  const done = !judge.length && JSON.stringify(saved?.sentences) === JSON.stringify(sentences);
+  return { text, paper, saved, sentences, judge, done };
+}
+
+// The summary's citing sentences by reference number.
+function citing(topic) {
+  const file = join(folder(topic), 'summary.md');
+  if (!existsSync(file)) return null;
+  const byRef = new Map();
+  for (const s of claims(readFileSync(file, 'utf8'))) for (const ref of s.refs) byRef.set(ref, [...(byRef.get(ref) ?? []), s]);
+  return new Map([...byRef].sort(([a], [b]) => a - b));
+}
+
+async function audit(topic) {
+  const review = load(topic);
+  const byRef = citing(topic) ?? fail(`summary.md is missing from ${folder(topic)}`);
+  if (included(review).some((r) => !r.ref)) fail('an included paper has no reference number: run tables again');
+  mkdirSync(join(folder(topic), 'audit'), { recursive: true });
+  const failed = []; const queue = []; const papers = [];
+  for (const [ref, mine] of byRef) {
+    const record = included(review).find((r) => r.ref === ref);
+    try {
+      if (!record) { failed.push(`[${ref}]: failed: has no reference`); continue; }
+      if (!['full', 'abstract', 'pdf'].includes(record.text)) fail('no text to audit against');
+      const state = auditState(topic, record, mine);
+      papers.push({ record, mine });
+      if (!state.done) queue.push({ record, mine, ...state });
+    } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
+  }
+  await lanes(queue, 'audit', failed, async ({ record, mine, text, paper, saved, sentences, judge }, model) => {
+    const context = mine.filter((s) => saved?.findings[keyOf(s)]);
+    const { verdicts, omissions, tokens } = await auditPaper({ record, text, judge, context, model });
+    const found = { ...saved?.findings, ...Object.fromEntries(judge.map((s, i) => [keyOf(s), verdicts[i]])) };
+    const findings = Object.fromEntries(sentences.map((k) => [k, found[k]]));
+    writeJson(auditFile(topic, record.id), { id: record.id, paper, model, tokens, sentences, findings, omissions });
+  });
+
+  const out = []; const left = []; const checked = new Set(); let audited = 0;
+  for (const { record, mine } of papers) {
+    const { text, saved, done } = auditState(topic, record, mine);
+    if (mine.some((s) => saved?.findings[keyOf(s)])) audited++;
+    const quoted = (quote) => `${quoteFault(quote, text) ? 'Quote not found' : 'Quote'}: "${quote.replace(/\s+/g, ' ')}"`;
+    for (const s of mine) {
+      const f = saved?.findings[keyOf(s)];
+      if (!f) continue;
+      checked.add(keyOf(s));
+      // "not in this paper" may come without a quote; any other verdict is only as good as its quote.
+      const unquoted = !f.quote.trim() && f.verdict === 'not in this paper';
+      if (f.verdict === 'supported' && !quoteFault(f.quote, text)) continue;
+      out.push({ line: s.line, text: `line ${s.line} [${record.ref}]: ${f.verdict}: ${f.reason.replace(/\s+/g, ' ')}${unquoted ? '' : ` ${quoted(f.quote)}`}\n  ${s.text}` });
+    }
+    if (done) left.push(...saved.omissions.map((o) => `omission [${record.ref}]: ${o.what.replace(/\s+/g, ' ')} ${quoted(o.quote)}`));
+  }
+  const findings = [...out.sort((a, b) => a.line - b.line).map((f) => f.text), ...left];
+  const count = `${checked.size} statement(s) checked against ${audited} paper(s)${findings.length || failed.length ? '' : ': no problems found'}`;
+  return report([...findings, count], failed, 'not audited');
+}
+
+// Told by finish, never a failure: Claude may have good reasons.
+function notes(topic, review, byRef) {
+  const stale = included(review).filter((r) => {
+    if (!byRef.has(r.ref)) return false;
+    try { return !auditState(topic, r, byRef.get(r.ref)).done; } catch { return true; }
+  });
+  const uncited = included(review).filter((r) => !byRef.has(r.ref));
+  return [stale.length ? `audit: not run on the present sentences of ${stale.map((r) => `[${r.ref}]`).join(', ')}: run audit ${topic}` : 'audit: run on the present sentences',
+    ...(uncited.length ? [`not cited in summary.md: ${uncited.map((r) => `[${r.ref}] ${r.id}`).join(', ')}`] : [])];
+}
+
 function finish(topic) {
   const review = load(topic);
   const file = join(folder(topic), 'summary.md');
@@ -451,7 +544,9 @@ function finish(topic) {
     console.error(`research: summary.md has ${problems.length} problem(s)`);
     process.exitCode = 1;
   }
-  return [...(problems.length ? problems : ['summary.md: citations and numbers check out']), '', ...quota].join('\n');
+  const byRef = citing(topic);
+  const also = byRef && included(review).every((r) => r.ref) ? notes(topic, review, byRef) : [];
+  return [...(problems.length ? problems : ['summary.md: citations and numbers check out']), ...also, '', ...quota].join('\n');
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
@@ -464,7 +559,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
       list: () => list(topic, values), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
-      websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic),
+      websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic), audit: () => audit(topic),
       tables: () => tables(topic), finish: () => finish(topic),
     };
     const result = Object.hasOwn(commands, command ?? '') ? await commands[command]() : HELP;
