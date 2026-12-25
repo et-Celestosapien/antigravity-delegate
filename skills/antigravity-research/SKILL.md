@@ -147,7 +147,7 @@ research audit <topic>
 research finish <topic>
 ```
 1. `finish` checks that each number is in a verified fact of the paper cited. Fix the summary (or the form, then `verify` and `tables`) and rerun until it is clean. It does not show that a sentence says what the paper says.
-2. `audit`: for each cited paper one Gemini worker judges the sentences that cite it and names up to 5 omissions. It prints what is not plainly supported, by summary line.
+2. `audit`: for each cited paper one Gemini worker judges the sentences that cite it and names up to 2 omissions. It prints what is not plainly supported, by summary line. Each worker sees one paper only, so check sentences that compare or count studies ("the one trial that ...", "all trials ...") against `studies.md` yourself.
 3. Judge each finding and omission against the passage in `papers/<id>.txt`: Gemini can be wrong, and `Quote not found` means it may have made the passage up. Correct the summary where the paper bears it out.
 4. `finish` again, until it is clean. It also names sentences not yet audited (run `audit` again: only changed sentences are judged) and included papers never cited (use them or name them under Limits).
 

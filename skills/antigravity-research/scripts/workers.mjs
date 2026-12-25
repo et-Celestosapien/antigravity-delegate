@@ -240,7 +240,8 @@ ${RULES} Do not search the web or use outside knowledge.
 
 Reply:
 - statements: for each statement to judge, its number; verdict, one of ${VERDICTS.map((v) => `"${v}"`).join(', ')}; reason, one sentence; quote, the passage that decides it ("" only when the paper does not speak of it). "overstated": the paper says it with more caution or for fewer patients, for example "no difference" from a trial that stopped early or was not powered for it.
-- omissions: at most 5 things in this paper that a clinician must know beside these statements and that none of them says (early stopping, power, harms, population, comparator), each as what and quote. An empty list when there is none.
+- The heading after "under" only helps you understand a statement. Judge the sentence, not whether it stands under the right heading. A trial name that this paper does not give is not an error.
+- omissions: at most 2 facts in this paper that none of these statements says and without which a clinician could choose the wrong treatment: a serious harm that differs between the arms, early stopping or too little power behind a stated result, or patients or a comparator that a statement gets wrong by staying silent. Each as what and quote. Not eligibility details, regimens, usual limitations or harms that were alike. Most papers have none: then an empty list.
 
 Statements to judge:
 ${judge.map((s, i) => `${i + 1}. ${at(s)}`).join('\n') || 'none'}
@@ -253,5 +254,5 @@ ${context.length ? `\nOther statements of the summary about this paper, already 
     if (!VERDICTS.includes(verdict)) throw new Error('the worker did not judge every statement: run audit again');
     return { verdict, reason: given.reason, quote: given.quote };
   });
-  return { verdicts, omissions: data.omissions.slice(0, 5), model, tokens };
+  return { verdicts, omissions: data.omissions.slice(0, 2), model, tokens };
 }

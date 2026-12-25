@@ -263,8 +263,8 @@ A search found more.
     assert.match(r.out, /^line 4 \[1\]: overstated: because 1 Quote: "randomly assigned 120 patients"\n  Survival was 49\.4 months with drug \[1\]\.$/m);
     assert.doesNotMatch(r.out, /because 2/);
     assert.match(r.out, /^omission \[1\]: harm 0 Quote not found: "nobody ever wrote this"$/m);
-    assert.match(r.out, /^omission \[1\]: harm 4 Quote: /m);
-    assert.doesNotMatch(r.out, /harm 5/);
+    assert.match(r.out, /^omission \[1\]: harm 1 Quote: /m);
+    assert.doesNotMatch(r.out, /harm 2/);
     assert.match(r.out, /^2 statement\(s\) checked/m);
   });
 
