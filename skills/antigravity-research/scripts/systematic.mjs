@@ -69,24 +69,28 @@ function importExport(topic, o) {
 function duplicates(topic, o) {
   opened(topic);
   return update(topic, (review) => {
-    const { certain, uncertain } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'] });
+    const { certain, uncertain, large } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'] });
     const records = Object.values(review.records);
     const dups = records.filter((r) => r.duplicateOf);
     const line = (r) => `${r.id} -> ${r.duplicateOf}: ${r.duplicateWhy}: ${r.title}`;
     const shown = (id) => {
-      const { title, year, journal, doi, pmid } = review.records[id];
-      return { id, title, year, journal, doi, pmid };
+      const { title, authors, year, journal, doi, pmid, pubTypes } = review.records[id];
+      const first = authors.split(authors.includes(';') ? ';' : ',').slice(0, 2).join(authors.includes(';') ? ';' : ',');
+      return { id, title, authors: first, year, journal, doi, pmid, pubTypes };
     };
     const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)] }));
     const fullList = join('research', topic, 'duplicates.md');
     const flat = (s) => String(s ?? '-').replace(/\s+/g, ' ');
     writeFileSync(fullList, ['# Duplicates', '', '## Merged (undo: --keep-both <id>,<id>)', '', ...dups.map((r) => `- ${flat(line(r))}`), '',
       '## Uncertain (answer: --merge or --keep-both <id>,<id>)', '',
-      ...pairs.flatMap((p) => [`- ${p.why}`, ...p.records.map((r) => `  ${[r.id, r.title, r.year, r.journal, r.doi, r.pmid].map(flat).join(' | ')}`)]), ''].join('\n'));
+      ...pairs.flatMap((p) => [`- ${p.why}`, ...p.records.map((r) => `  ${[r.id, r.title, r.authors, r.pubTypes.join(', '), r.year, r.journal, r.doi, r.pmid].map((v) => flat(v || '-')).join(' | ')}`)]),
+      ...(large.length ? ['', '## Large groups: not every pair was asked, look at them', '',
+        ...large.map((g) => `- ${flat(g.shared)}: ${g.size} records: ${g.ids.join(', ')}`)] : []), ''].join('\n'));
     return {
       records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
       uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,
-      ...(certain.length > 30 || pairs.length > 20 ? { note: `not all are shown here: read ${fullList}` } : {}),
+      ...(large.length ? { largeGroups: large.map((g) => ({ ...g, ids: g.ids.slice(0, 50) })), lookAtLargeGroups: `not every pair in them was asked: check them, and answer what you find with --merge or --keep-both` } : {}),
+      ...(certain.length > 30 || pairs.length > 20 || large.some((g) => g.size > 50) ? { note: `not all are shown here: read ${fullList}` } : {}),
     };
   });
 }

@@ -265,8 +265,9 @@ function ownWords(reason, title) {
 // Duplicate pairs nobody has settled; only a systematic review has them.
 function unsettled(review) {
   if (!review.systematic) return null;
-  const { certain, uncertain } = findDuplicates(Object.values(review.records), review);
-  return certain.length || uncertain.length ? { uncertain: uncertain.length, notYetMerged: certain.length, run: `systematic dedupe ${review.topic}` } : null;
+  const { certain, uncertain, large = [] } = findDuplicates(Object.values(review.records), review);
+  return certain.length || uncertain.length || large.length
+    ? { uncertain: uncertain.length, notYetMerged: certain.length, ...(large.length ? { largeGroups: large.length } : {}), run: `systematic dedupe ${review.topic}` } : null;
 }
 
 // What a review still lacks, so that nothing cut off or only named is forgotten.
@@ -710,7 +711,7 @@ function notes(topic, review, byRef, summaryText) {
   const never = included(review).filter((r) => !byRef.has(r.ref));
   const duplicates = unsettled(review);
   return [...open.sort((a, b) => a.line - b.line).map((f) => f.text),
-    ...(duplicates ? [`duplicates not settled: ${duplicates.uncertain + duplicates.notYetMerged} pair(s): run ${duplicates.run}`] : []),
+    ...(duplicates ? [`duplicates not settled: ${duplicates.uncertain + duplicates.notYetMerged} pair(s)${duplicates.largeGroups ? `, ${duplicates.largeGroups} large group(s) to look at` : ''}: run ${duplicates.run}`] : []),
     ...uncited(summaryText).map((s) => `not cited, so not audited: line ${s.line}: "${s.text}"`),
     !byRef.size ? 'audit: nothing cited' : stale.length ? `audit: not run on the present sentences of ${stale.map((r) => `[${r.ref}]`).join(', ')}: run audit ${topic}` : 'audit: run on the present sentences',
     ...(never.length ? [`not cited in summary.md: ${never.map((r) => `[${r.ref}] ${r.id}`).join(', ')}`] : [])];

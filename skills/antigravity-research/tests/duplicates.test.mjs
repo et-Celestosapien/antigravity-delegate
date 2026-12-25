@@ -61,8 +61,13 @@ test('a registry entry is never a duplicate; two papers of one trial are not eit
 });
 
 test('three copies make one kept record whatever their order, and no conflict is bridged', () => {
-  const copies = [rec('A', { doi: '10.1000/x', authors: '' }), rec('B', { doi: '10.1000/x', pmid: '5' }), rec('C', { journal: 'N Engl J Med' })];
-  for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1]]) assert.deepEqual(pairs(findDuplicates(order.map((i) => copies[i]))), ['B<A', 'B<C']);
+  const copies = [{ doi: '10.1000/x', authors: '' }, { doi: '10.1000/x', pmid: '5' }, { journal: 'N Engl J Med' }];
+  const ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (const order of ORDERS) {
+    const ids = order.map((i) => 'ABC'[i]); // ids[n] holds copies[n]
+    const f = findDuplicates(copies.map((c, n) => rec(ids[n], c)));
+    assert.deepEqual(pairs(f), [`${ids[1]}<${ids[0]}`, `${ids[1]}<${ids[2]}`].sort(), ids.join());
+  }
   // One record without identifiers cannot join two PubMed records.
   const split = [rec('A', { pmid: '1' }), rec('B'), rec('C', { pmid: '2' })];
   for (const order of [split, [...split].reverse()]) {
@@ -93,6 +98,87 @@ test('10,000 records under 10 seconds, also with one title repeated', () => {
   const f = findDuplicates(many);
   assert.ok(Date.now() - began < 10_000);
   assert.equal(f.certain.length, 3000);
+});
+
+test('signs that tell two studies apart are never certain; spelling differences are', () => {
+  for (const [a, b] of [
+    ['HER2+ gastric cancer', 'HER2- gastric cancer'], ['HER2 (+) gastric cancer', 'HER2 (-) gastric cancer'], ['HER2- gastric cancer', 'HER2 gastric cancer'],
+    ['ejection fraction <40%', 'ejection fraction >40%'], ['ejection fraction &lt;40', 'ejection fraction &gt;40'], ['patients aged ≥75 years', 'patients aged <75 years'],
+    ['a dose of 5 ± 1 mg', 'a dose of 5 + 1 mg'], ['survival of 40% of patients', 'survival of 40 of patients'], ['HER2/neu in breast cancer', 'HER2 neu in breast cancer'],
+    ['a change of -5 points', 'a change of 5 points'], ['risk = 2 in men', 'risk ≠ 2 in men'], ['a dose of 1.5 mg', 'a dose of 15 mg'],
+  ]) {
+    const f = two({ title: a }, { title: b });
+    assert.deepEqual(f.certain, [], `${a} | ${b}`);
+    if (a !== 'a dose of 1.5 mg') assert.equal(f.uncertain.length, 1, `${a} | ${b}`);
+    assert.deepEqual(two({ title: a, doi: '10.1000/x' }, { title: b, doi: '10.1000/x' }).certain, [], `DOI: ${a} | ${b}`);
+  }
+  for (const [a, b] of [['TNF-α in heart failure', 'TNF-β in heart failure'], ['HER2 positive gastric cancer', 'HER2 negative gastric cancer']]) none({ title: a }, { title: b });
+  for (const [a, b] of [
+    ['IL-6 in heart failure', 'IL 6 in heart failure'], ['Trial of a drug.', 'Trial of a drug'], ['Drug A: a “randomised” trial?', 'Drug A - a randomised trial'],
+    ['Outcomes — a trial', 'Outcomes: a trial'], ['Dose in kg/m<sup>2</sup>', 'Dose in kg/m2'], ['Humira® in HER2-positive disease', 'Humira in HER2 positive disease'],
+  ]) certain({ title: a }, { title: b });
+});
+
+test('more generic titles', () => {
+  for (const title of ['Editorial Comment', 'Invited commentary', "The authors' reply", 'Corrections', 'Replies', 'Letters', 'Comments']) uncertain({ title }, { title });
+});
+
+test('every two members of a group agree, whatever joined them', () => {
+  const x = { doi: '10.1000/x' };
+  const f = findDuplicates([rec('A', { ...x, title: 'Dapagliflozin in heart failure' }), rec('B', { ...x, title: 'Dapagliflozin in heart failure with reduced ejection fraction' }),
+    rec('C', { ...x, title: 'Dapagliflozin in heart failure with preserved ejection fraction' })]);
+  assert.deepEqual(f.certain, []);
+  assert.deepEqual(asked(f), ['A~B', 'A~C', 'B~C']);
+  // A short title joined by DOI does not carry the long one to a record it never matched.
+  const chain = findDuplicates([rec('A', { ...x, title: 'Dapagliflozin in heart failure' }), rec('B', { ...x, title: 'Dapagliflozin in heart failure: a trial' }), rec('C', { title: 'Dapagliflozin in heart failure' })]);
+  assert.deepEqual(pairs(chain).filter((p) => p.includes('C')), []);
+  assert.ok(asked(chain).length);
+});
+
+test('a shortened title under one DOI needs the same author, year and kind', () => {
+  const short = { doi: '10.1000/x', title: 'Dapagliflozin in heart failure' };
+  const long = { doi: '10.1000/x', title: 'Dapagliflozin in heart failure: the whole story' };
+  certain(short, long);
+  for (const other of [{ authors: 'Anker SD' }, { authors: '' }, { year: '2019' }, { year: '' }, { pubTypes: ['Conference abstract'] }]) uncertain(short, { ...long, ...other });
+  uncertain(short, { ...long, title: `${short.title}: study protocol for a randomised trial` });
+});
+
+test('an erratum, retraction notice, comment or protocol is never certain with its paper', () => {
+  for (const pubTypes of [['Published Erratum'], ['Retraction of Publication'], ['Comment'], ['Clinical Trial Protocol']]) {
+    for (const same of [{}, { doi: '10.1000/x' }, { pmid: '1' }]) uncertain(same, { ...same, pubTypes });
+  }
+  for (const prefix of ['Erratum', 'Correction to', 'Retraction', 'Retraction notice to', 'Comment on', 'Expression of concern']) uncertain({}, { title: `${prefix}: ${TITLE}` });
+  certain({ doi: '10.1000/x', title: `Correction to: ${TITLE}`, pubTypes: ['Published Erratum'] }, { doi: '10.1000/x', title: `Correction to: ${TITLE}` });
+  certain({ pubTypes: ['Retracted Publication'] }, {});
+});
+
+test('journals that differ by an ending are different journals', () => {
+  uncertain({ journal: 'Cancer' }, { journal: 'Cancers' });
+  uncertain({ journal: 'Gene' }, { journal: 'Genes (Basel)' });
+  certain({ journal: 'Ann Oncol' }, { journal: 'Annals of oncology' });
+});
+
+test('a title without its subtitle and no shared DOI is asked', () => {
+  const long = { title: `${TITLE}: results of the DELIVER trial` };
+  uncertain({}, long);
+  uncertain({ doi: '10.1000/a' }, { ...long, year: '2023' });
+  for (const other of [{ authors: 'Anker SD' }, { authors: '' }, { year: '2019' }]) none({}, { ...long, ...other });
+});
+
+test('large groups that were not asked in full are named', () => {
+  const ids = Array.from({ length: 25 }, (_, i) => `R${String(i).padStart(2, '0')}`);
+  const abstracts = ids.map((id, i) => rec(id, { doi: '10.1000/s', title: `Abstract about subject ${i} of the meeting` }));
+  const f = findDuplicates(abstracts);
+  assert.deepEqual(f.large.map((g) => [g.size, g.ids]), [[25, ids]]);
+  // All one paper, or every pair answered: nothing left unasked.
+  assert.equal(findDuplicates(ids.map((id) => rec(id))).large, undefined);
+  const keptBoth = ids.flatMap((a, i) => ids.slice(i + 1).map((b) => [a, b]));
+  assert.equal(findDuplicates(abstracts, { keptBoth }).large, undefined);
+});
+
+test('the reason given is the one that joins a record to the one kept', () => {
+  const f = findDuplicates([rec('A', { pmid: '1' }), rec('B', { pmid: '1' }), rec('C', { status: 'included' })]);
+  assert.deepEqual(f.certain.map(([keep, drop, why]) => [keep, drop, why]), [['C', 'A', 'same title, year and first author'], ['C', 'B', 'same title, year and first author']]);
 });
 
 function sandbox(t) {
@@ -275,4 +361,49 @@ test('dedupe: many merges are counted in the reply and listed in the file', asyn
   const r = await s.dedupe();
   assert.deepEqual([r.json.newMerges, r.json.merges.length], [40, 30], r.err);
   assert.equal(readFileSync(join(s.root, r.json.fullList), 'utf8').match(/^- /gm).length, 40);
+});
+
+test('dedupe: --merge keeps an earlier answer about another pair', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('PubMed', PM);
+  await s.imported('Embase', EMB);
+  await s.imported('Scopus', SCO);
+  await s.dedupe('--keep-both', `${E},${S}`);
+  await s.dedupe('--merge', `${P},${E}`);
+  const before = s.state();
+  const r = await s.dedupe('--merge', `${P},${S}`);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.err.includes([E, S].sort().join(' and ')), r.err);
+  assert.deepEqual(s.state(), before);
+  assert.equal((await s.dedupe('--merge', `${E},${S}`)).json.duplicates, 2);
+});
+
+test('dedupe: --keep-both gives back the decision a retracted copy took', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('PubMed', PM);
+  await s.imported('Embase', EMB);
+  s.edit((state) => { for (const r of Object.values(state.records)) Object.assign(r, { status: 'included' }); state.records[E].retracted = true; });
+  const before = s.state().records;
+  await s.dedupe();
+  assert.deepEqual([s.state().records[P].status, s.state().records[P].reason], ['excluded', 'retracted']);
+  await s.dedupe('--keep-both', `${P},${E}`);
+  assert.deepEqual(s.state().records, before);
+});
+
+test('dedupe: uncertain pairs show authors and type, large groups are named in the reply and the file', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('Embase', ...Array.from({ length: 25 }, (_, i) => [`TI  - Abstract about subject ${i} of the meeting`, AU, 'AU  - Second, A.', 'AU  - Third, B.', 'M3  - Conference Abstract', 'DO  - 10.1000/s']));
+  const r = await s.dedupe();
+  assert.equal(r.code, 0, r.err);
+  const [first] = r.json.uncertain[0].records;
+  assert.deepEqual([first.authors, first.pubTypes], ['Solomon, Scott D.; Second, A.', ['Conference abstract']]);
+  assert.deepEqual([r.json.largeGroups.length, r.json.largeGroups[0].size, r.json.largeGroups[0].ids.length], [1, 25, 25]);
+  const list = readFileSync(join(s.root, r.json.fullList), 'utf8');
+  assert.match(list, /Solomon, Scott D\.; Second, A\. \| Conference abstract/);
+  for (const id of r.json.largeGroups[0].ids) assert.ok(list.includes(id));
+  assert.match(list, /25 records/);
+  assert.equal((await s.screen([])).json.open.duplicates.largeGroups, 1);
 });
