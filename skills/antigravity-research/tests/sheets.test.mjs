@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dedupe } from '../scripts/duplicates.mjs';
-import { agree, collect, decoded, parseCsv } from '../scripts/sheets.mjs';
+import { agree, collect, decoded, parseCsv, settleRows } from '../scripts/sheets.mjs';
 import { toCsv } from '../scripts/tables.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -242,7 +242,7 @@ test('agree: equal answers settle, kappa, the others go to a sheet people decide
   assert.deepEqual([after.disagreements.ids, after.agreed.include], [[A, D], 1]); // C: both now include
 });
 
-test('agree: one reviewer settles alone and it is said; a further one unsettles only what they contradict', async (t) => {
+test('what one person settled alone opens when a second joins; what two agreed, or a third settled, does not', async (t) => {
   const s = sandbox(t);
   await s.start();
   await s.judge(1, 'ab', { [A]: 'include', [B]: 'include', [C]: ['exclude', 'no'] });
@@ -250,16 +250,29 @@ test('agree: one reviewer settles alone and it is said; a further one unsettles 
   assert.match(one.oneReviewer, /only AB.*report must say so/);
   assert.deepEqual([one.agreed, one.judgedByFewer.ids, one.disagreements.count], [{ include: 2, maybe: 0, exclude: 1 }, [D], 0]);
   assert.match(one.kappa, /two reviewers, not 1/);
-  await s.judge(1, 'cd', { [A]: 'include' });
+  const joined = await s.judge(1, 'cd', { [A]: 'include' });
+  assert.deepEqual([joined.openedForSecondReviewer.count, joined.openedForSecondReviewer.ids], [2, [B, C]]);
+  assert.deepEqual([B, C].map((id) => [s.records()[id].status, s.records()[id].agreed]), Array(2).fill(['candidate', undefined]));
   const two = await s.agree(1);
-  assert.deepEqual([two.judgedByFewer.ids, s.records()[B].agreed[1].by, s.records()[C].status, s.records()[A].agreed[1].by], [[D], 'AB', 'excluded', 'AB + CD']);
+  assert.deepEqual([two.judgedByFewer.ids, s.records()[A].agreed[1].by], [[B, C, D], 'AB + CD']);
   assert.match(two.kappa.value, /not calculable/);
-  await s.judge(1, 'ef', { [A]: 'include' });
+  // A third person: what two agreed stays, and so does what one of them settled from a disagreement.
+  await s.judge(1, 'cd', { [B]: 'exclude' });
+  const asked = await s.agree(1);
+  await s.agree(1, s.filled(asked.sheet, { [B]: { decision: 'include', by: 'gh' } }));
+  const third = await s.judge(1, 'ef', { [C]: 'exclude' });
+  assert.equal(third.openedForSecondReviewer, undefined);
   const three = await s.agree(1);
-  assert.deepEqual(three.reviewers, { AB: 3, CD: 1, EF: 1 });
   assert.match(three.kappa, /not 3/);
-  const against = await s.judge(1, 'ef', { [B]: 'exclude' });
-  assert.deepEqual([against.reopened, s.records()[B].status, s.records()[B].agreed, s.records()[C].status], [[B], 'candidate', undefined, 'excluded']);
+  assert.deepEqual([A, B].map((id) => s.records()[id].agreed?.[1].by), ['AB + CD', 'GH']);
+  const against = await s.judge(1, 'ef', { [A]: 'exclude' });
+  assert.deepEqual([against.reopened, s.records()[A].agreed], [[A], undefined]);
+  // Withdrawn down to one reviewer: that one settles alone again, and it is said.
+  await s.systematic('withdraw', 'a', '--pass', '1', '--reviewer', 'ef', '--yes');
+  const left = await s.systematic('withdraw', 'a', '--pass', '1', '--reviewer', 'cd', '--yes');
+  assert.match(left.json.oneReviewer, /only AB is left/, left.err);
+  assert.equal((await s.agree(1)).agreed.include, 2);
+  assert.equal(s.records()[C].agreed[1].by, 'AB');
 });
 
 test('pass 2: only what goes on, include or exclude, and the lists follow the agreed verdicts', async (t) => {
@@ -558,58 +571,129 @@ test('merge, judge, --keep-both, judge, merge again: the newer opposite answer r
   assert.equal(s.records()[K].human?.[1].AB, undefined);
 });
 
-test('random merge, judge, separate and merge again against a simple model', () => {
+test('random merge, judge, settle, separate and merge again against a simple model', () => {
   let seed = 12345;
   const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const pick = (list) => list[random(list.length)];
   const IDS = ['MED-1', 'MED-2', 'MED-3', 'MED-4'];
-  const WHO = ['AB', 'CD'];
-  const counts = { judged: 0, refused: 0, separated: 0, opposed: 0 };
-  const started = Date.now();
-  for (let run = 0; Date.now() - started < 3000 && run < 400; run++) {
-    const review = { topic: 'r', systematic: true, answers: [], records: Object.fromEntries(IDS.map((id, i) => [id, {
+  const counts = { judged: 0, refused: 0, separated: 0, opposed: 0, pass2: 0, verdicts: 0, trials: 0, opened: 0, splits: 0 };
+  for (let run = 0; run < 4000; run++) {
+    let review = { topic: 'r', systematic: true, answers: [], records: Object.fromEntries(IDS.map((id, i) => [id, {
       id, pmid: id.slice(4), title: `Report ${'abcd'[i].repeat(5)} number ${i}`, year: '2022', authors: `Name${i} A`, journal: '', doi: '', pmcid: '',
       abstract: '', pubTypes: [], openAccess: false, retracted: false, trialIds: [], foundBy: [], sources: [], status: 'candidate', reason: '', group: '',
     }])) };
     const root = (id) => review.records[id].duplicateOf ?? id;
-    const said = {}; // "id who" -> the last verdict typed for that record
-    const over = new Set(); // "who x y": what was typed for x, on the merged record, was typed over y's
-    for (let step = 0; step < 14; step++) {
-      const x = IDS[random(4)]; const y = IDS[random(4)]; const who = WHO[random(2)];
-      const op = random(8);
-      const where = `run ${run}, step ${step}`;
-      if (op < 2 && root(x) !== root(y)) {
-        try { dedupe(review, { merge: `${x},${y}` }); } catch (error) { assert.match(error.message, /answered as different/, where); }
-      }
-      else if (op === 2 && x !== y) {
+    const own = (id) => review.records[id].own ?? review.records[id];
+    const said = {}; // "id pass who" -> the last verdict typed for that record
+    const named = {}; // "id who" -> the last trial name typed for that record
+    const over = new Set(); // "pass who x y": what was typed for x, on the merged record, was typed over y's
+    // What people settled by hand, per record: "id key" -> the entry's own content.
+    const settled = () => Object.fromEntries(IDS.flatMap((id) => [1, 2, 'trial'].flatMap((key) => {
+      const e = own(id).agreed?.[key];
+      return e?.settled ? [[`${id} ${key}`, `${e.verdict ?? e.name} by ${e.by}`]] : [];
+    })));
+    // A command that fails saves nothing.
+    const command = (run_) => {
+      const before = structuredClone(review);
+      try { return run_(); } catch (error) { review = before; assert.match(error.message, /nothing saved|nobody has judged|answered as different/); counts.refused++; return null; }
+    };
+    for (let step = 0; step < 24; step++) {
+      const x = pick(IDS); const y = pick(IDS); const who = step < 8 ? 'AB' : pick(['AB', 'CD']); const pass = random(2) + 1;
+      const op = random(12);
+      const where = `run ${run}, step ${step}, op ${op}`;
+      const before = settled();
+      let may = () => false; // which settlements this command may have changed
+      if (op === 0 && root(x) !== root(y)) command(() => dedupe(review, { merge: `${x},${y}` }));
+      else if (op === 1 && x !== y) {
         dedupe(review, { keepBoth: `${x},${y}` });
-        for (const key of [...over]) { const [, a, b] = key.split(' '); if (root(a) !== root(b)) over.delete(key); }
+        for (const key of [...over]) { const [, , a, b] = key.split(' '); if (root(a) !== root(b)) over.delete(key); }
         counts.separated++;
-      } else if (op === 3) {
-        try { agree(review, 1); } catch (error) { assert.match(error.message, /nobody has judged/, where); }
-      } else if (op > 3) {
-        const verdict = random(2) ? 'include' : 'exclude';
+      } else if (op === 2 || op === 3) {
+        command(() => agree(review, pass));
+      } else if (op === 4 || op === 5) {
+        const made = command(() => agree(review, 2 - (op - 4)));
+        if (made?.disagreements) {
+          const at = 2 - (op - 4);
+          const [head, ...rows] = parseCsv(Buffer.from(made.disagreements));
+          const col = (name) => head.indexOf(name);
+          const typed = [];
+          for (const row of rows) {
+            const d = pick(['', 'include', 'include', 'exclude']); const name = at === 2 ? pick(['', 'ALPHA', 'BETA']) : '';
+            if (!d && !name) continue;
+            row[col('decision')] = d; row[col('by')] = 'EF';
+            if (d) row[col('reason')] = 'r';
+            if (name) row[col('trial')] = name;
+            typed.push({ id: row[col('id')], d, name });
+          }
+          if (command(() => settleRows(review, at, [head, ...rows])) !== null) {
+            may = (key, now) => typed.some((l) => (key === `${l.id} ${at}` && l.d && now === `${l.d} by EF`) || (key === `${l.id} trial` && l.name && now === `${l.name} by EF`));
+            const after = settled();
+            for (const l of typed) {
+              if (after[`${l.id} ${at}`] !== before[`${l.id} ${at}`]) counts.verdicts++;
+              if (after[`${l.id} trial`] !== before[`${l.id} trial`]) counts.trials++;
+            }
+          }
+        }
+      } else {
+        const verdict = pick(['include', 'include', 'include', 'exclude']);
+        const typed = pass === 2 ? pick(['', '', 'ALPHA', 'BETA']) : '';
         const kept = root(x);
-        const shown = review.records[kept].human?.[1]?.[who]?.verdict;
-        try {
-          collect(review, 1, who, [['id', 'decision', 'reason', 'sheet'], [x, verdict, '', `r pass 1 ${who}`]]);
-        } catch (error) { assert.match(error.message, /is now a duplicate/, where); counts.refused++; continue; }
-        counts.judged++;
-        if (x === kept && shown === verdict) continue; // unchanged: nothing is written
-        said[`${x} ${who}`] = verdict;
-        for (const other of IDS) { over.delete(`${who} ${other} ${x}`); if (x === kept && other !== x && root(other) === x) over.add(`${who} ${x} ${other}`); }
+        const shown = review.records[kept].human?.[pass]?.[who];
+        const key = `${x} ${who}`;
+        const name = pass === 2 ? typed || (named[key] ?? '') : '';
+        const unchanged = (x === kept ? shown?.verdict : said[`${x} ${pass} ${who}`]) === verdict && (pass === 1 || name === (named[key] ?? ''));
+        const reason = pass === 2 && verdict === 'exclude' ? 'r' : '';
+        const done = command(() => collect(review, pass, who, [['id', 'decision', 'reason', 'trial', 'sheet'], [x, verdict, reason, typed, `r pass ${pass} ${who}`]]));
+        if (!done) continue;
+        counts.judged++; if (pass === 2) counts.pass2++;
+        counts.opened += done.openedForSecondReviewer?.count ?? 0;
+        // A collect may take back what was settled, on the records of this row and on what it opens for a second reviewer; it writes none.
+        may = (k, now) => now === undefined && root(k.split(' ')[0]) === kept;
+        if (!unchanged) {
+          said[`${x} ${pass} ${who}`] = verdict;
+          if (name) named[key] = name;
+          for (const other of IDS) { over.delete(`${pass} ${who} ${other} ${x}`); if (x === kept && other !== x && root(other) === x) over.add(`${pass} ${who} ${x} ${other}`); }
+        }
+        // Nobody who judged alone is left settled once a second reviewer is there.
+        const live = Object.values(review.records).filter((r) => !r.duplicateOf);
+        const at = live.filter((r) => pass === 1 || (r.agreed?.[1]?.verdict && r.agreed[1].verdict !== 'exclude'));
+        if (new Set(at.flatMap((r) => Object.keys(r.human?.[pass] ?? {}))).size > 1) {
+          for (const r of at) {
+            const e = r.agreed?.[pass];
+            assert.ok(!e?.verdict || e.settled || e.by.includes(' + ') || Object.keys(r.human?.[pass] ?? {}).length > 1, `${where}: ${r.id} stays settled by one`);
+          }
+        }
+      }
+      const after = settled();
+      for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        if (before[key] !== after[key]) assert.ok(may(key, after[key]), `${where}: settled ${key}: ${before[key]} -> ${after[key]}`);
       }
       for (const id of IDS) {
         const r = review.records[id];
         const group = IDS.filter((other) => root(other) === root(id));
-        for (const w of WHO) {
-          // No decision lost, none on another record.
-          assert.equal((r.own ?? r).human?.[1]?.[w]?.verdict, said[`${id} ${w}`], `${where}: own ${id} ${w}`);
+        for (const w of ['AB', 'CD']) {
+          // No verdict or trial name lost, none on another record.
+          for (const p of [1, 2]) assert.equal(own(id).human?.[p]?.[w]?.verdict, said[`${id} ${p} ${w}`], `${where}: own ${id} ${p} ${w}`);
+          assert.equal(own(id).human?.[2]?.[w]?.trial, named[`${id} ${w}`], `${where}: trial ${id} ${w}`);
           if (r.duplicateOf) continue;
-          const standing = new Set(group.filter((m) => said[`${m} ${w}`] && !group.some((o) => over.has(`${w} ${o} ${m}`))).map((m) => said[`${m} ${w}`]));
-          if (standing.size > 1) counts.opposed++;
-          assert.equal(r.human?.[1]?.[w]?.verdict, standing.size === 1 ? [...standing][0] : undefined, `${where}: pooled ${id} ${w}`);
-          assert.equal(!!r.conflict?.includes(`pass 1 ${w}`), standing.size > 1, `${where}: conflict ${id} ${w}`);
+          for (const p of [1, 2]) {
+            const standing = new Set(group.filter((m) => said[`${m} ${p} ${w}`] && !group.some((o) => over.has(`${p} ${w} ${o} ${m}`))).map((m) => said[`${m} ${p} ${w}`]));
+            if (standing.size > 1) counts.opposed++;
+            assert.equal(r.human?.[p]?.[w]?.verdict, standing.size === 1 ? [...standing][0] : undefined, `${where}: pooled ${id} ${p} ${w}`);
+            assert.equal(!!r.conflict?.includes(`pass ${p} ${w}`), standing.size > 1, `${where}: conflict ${id} ${p} ${w}`);
+          }
         }
+        if (r.duplicateOf) continue;
+        // The group is one of the names of its own records, and on a lone record follows from its own entries.
+        const typedHere = group.flatMap((m) => ['AB', 'CD'].map((w) => named[`${m} ${w}`])).filter(Boolean);
+        const settledHere = group.map((m) => own(m).agreed?.trial?.name).filter(Boolean);
+        assert.ok(!r.group || [...typedHere, ...settledHere].includes(r.group), `${where}: group ${id} ${r.group}`);
+        const on = r.agreed?.[1]?.verdict && r.agreed[1].verdict !== 'exclude';
+        if (group.length === 1) {
+          const one = settledHere[0] ?? (new Set(typedHere).size === 1 ? typedHere[0] : '');
+          assert.equal(r.group, on ? one : '', `${where}: group of lone ${id}`);
+        }
+        if (on && !r.group && new Set(typedHere).size > 1) counts.splits++;
       }
     }
   }
@@ -638,7 +722,7 @@ test('a disagreement sheet fed again after the answers changed, a row without a 
 test('names of AI models and makers are not reviewers; --semicolon writes and reads', async (t) => {
   const s = sandbox(t);
   await s.start();
-  for (const who of ['GPT', 'gpt5', 'Opus', 'sonnet', 'HAIKU', 'ChatGPT', 'OpenAI', 'anthropic', 'llama', 'Mistral', 'copilot', 'deepseek']) assert.equal((await s.sheet(1, who)).code, 1, who);
+  for (const who of ['CLAUDE3', 'gemini2', 'o3', 'GPT', 'gpt5', 'Opus', 'sonnet', 'HAIKU', 'ChatGPT', 'OpenAI', 'anthropic', 'llama', 'Mistral', 'copilot', 'deepseek']) assert.equal((await s.sheet(1, who)).code, 1, who);
   const made = await s.sheet(1, 'ab', '--semicolon');
   assert.match(made.json.sheet, /AB\.csv$/, made.err);
   assert.ok(readFileSync(join(s.root, made.json.sheet), 'utf8').startsWith('\uFEFF"id";"title";'));
@@ -688,5 +772,89 @@ test('pass 2: the trial a person names is the group, differing names are a disag
   assert.deepEqual([s.records()[A].group, s.records()[B].group], ['DELIVER', 'DELIVER']);
   // Taken back with the agreement.
   await s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'ab', '--yes');
-  assert.deepEqual([s.records()[A].group, s.records()[A].groupBy], ['', undefined]);
+  assert.deepEqual([s.records()[A].group, s.records()[A].groupBy], ['Emperor', 'person']); // the name CD typed is left
+});
+
+test('trials: a settlement made on a duplicate is not copied to the kept record', async (t) => {
+  const { s, K, E } = await twins(t);
+  await s.judge(1, 'ab', { [K]: 'include', [E]: 'include' });
+  await s.agree(1);
+  await s.judge(2, 'ab', { [K]: 'include', [E]: 'include' });
+  await s.judge(2, 'cd', { [E]: ['exclude', 'no'] });
+  const asked = await s.agree(2);
+  assert.deepEqual(asked.disagreements.ids, [E]);
+  await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);
+  await s.agree(2, s.filled(asked.sheet, { [E]: { decision: 'include', reason: 'settled on E', by: 'ef' } }));
+  await s.judge(2, 'ab', { [K]: { trial: 'DELIVER' } });
+  await s.agree(2);
+  await s.systematic('dedupe', 'a', '--keep-both', `${K},${E}`);
+  const records = s.records();
+  assert.ok(!records[K].agreed[2]?.settled, JSON.stringify(records[K].agreed));
+  assert.deepEqual([records[E].agreed[2].by, records[E].group, records[K].group], ['EF', '', 'DELIVER']);
+});
+
+test('trials: two names across merged records are a disagreement, one name alone applies', async (t) => {
+  for (const [onK, onE, group] of [['DELIVER', 'EMPEROR', ''], ['', 'EMPEROR', 'EMPEROR']]) {
+    const { s, K, E } = await twins(t);
+    await s.judge(1, 'ab', { [K]: 'include', [E]: 'include' });
+    await s.agree(1);
+    await s.judge(2, 'ab', { [K]: { decision: 'include', trial: onK }, [E]: { decision: 'include', trial: onE } });
+    await s.agree(2);
+    await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);
+    const r = await s.agree(2);
+    assert.equal(s.records()[K].group, group);
+    assert.deepEqual(r.differentTrialNames?.ids, group ? undefined : [K]);
+    if (group) continue;
+    assert.equal(s.rowsOf(r.sheet)[1][6], 'DELIVER / EMPEROR');
+    const verdict = s.records()[K].agreed[2];
+    await s.agree(2, s.filled(r.sheet, { [K]: { trial: 'DELIVER', by: 'ef' } }));
+    assert.deepEqual([s.records()[K].group, s.records()[K].agreed[2]], ['DELIVER', verdict]);
+    await s.systematic('dedupe', 'a', '--keep-both', `${K},${E}`);
+    assert.deepEqual([s.records()[K].group, s.records()[E].group], ['DELIVER', 'EMPEROR']);
+  }
+});
+
+test('trials: names typed after the verdict was settled are asked, settled apart, and a new name takes back the name only', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.judge(1, 'ab', { [A]: 'include' });
+  await s.judge(1, 'cd', { [A]: 'include' });
+  await s.agree(1);
+  await s.judge(2, 'ab', { [A]: 'include' });
+  await s.judge(2, 'cd', { [A]: ['exclude', 'x'] });
+  await s.agree(2, s.filled((await s.agree(2)).sheet, { [A]: { decision: 'include', by: 'ef' } }));
+  const verdict = s.records()[A].agreed[2];
+  await s.judge(2, 'ab', { [A]: { trial: 'DELIVER' } });
+  await s.judge(2, 'cd', { [A]: { trial: 'EMPEROR' } });
+  const r = await s.agree(2);
+  assert.deepEqual([r.disagreements.ids, r.differentTrialNames.ids, s.records()[A].group], [[A], [A], '']);
+  const sheet = s.filled(r.sheet, { [A]: { trial: 'DELIVER', by: 'gh' } });
+  // An old sheet is refused when only a trial name changed since.
+  await s.judge(2, 'ab', { [A]: { trial: 'PRESERVED' } });
+  assert.match((await s.systematic('agree', 'a', '--pass', '2', '--file', sheet)).err, /answers have changed/);
+  await s.judge(2, 'ab', { [A]: { trial: 'DELIVER' } });
+  await s.agree(2, sheet);
+  const entry = () => s.records()[A].agreed;
+  assert.deepEqual([entry()[2], entry().trial.by, s.records()[A].group], [verdict, 'GH', 'DELIVER']);
+  // A changed name takes back the settled name; the verdict stays.
+  const changed = await s.judge(2, 'cd', { [A]: { trial: 'SOLOIST' } });
+  assert.deepEqual([changed.reopened, entry()[2], entry().trial, s.records()[A].group], [[], verdict, undefined, '']);
+  await s.agree(2, s.filled((await s.agree(2)).sheet, { [A]: { trial: 'DELIVER', by: 'gh' } }));
+  // Withdrawing who settled the name takes back the name only.
+  await s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'gh', '--yes');
+  assert.deepEqual([entry()[2], entry().trial, s.records()[A].group], [verdict, undefined, '']);
+});
+
+test('dedupe: agree never writes over what people settled by hand, it asks again', async (t) => {
+  const { s, K, E } = await twins(t);
+  await s.judge(1, 'ab', { [K]: 'exclude' });
+  await s.judge(1, 'cd', { [K]: 'include' });
+  await s.agree(1, s.filled((await s.agree(1)).sheet, { [K]: { decision: 'include', by: 'ef' } }));
+  await s.judge(1, 'cd', { [E]: 'exclude' });
+  const hand = () => (s.records()[K].own ?? s.records()[K]).agreed[1];
+  const before = hand();
+  await s.systematic('dedupe', 'a');
+  // CD's two answers clash, so only AB's is left to read: that settles nothing.
+  const r = await s.agree(1);
+  assert.deepEqual([r.judgedByFewer.ids.includes(K), hand().by, hand().verdict, s.records()[K].status], [true, before.by, before.verdict, 'candidate']);
 });

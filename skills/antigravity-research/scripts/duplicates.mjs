@@ -367,8 +367,37 @@ export function findDuplicates(records, { answers = [] } = {}) {
 export const side = (verdict) => (verdict === 'exclude' ? 'out' : 'on');
 export const goesOn = (r) => !!r.agreed?.[1]?.verdict && side(r.agreed[1].verdict) === 'on';
 
+// An answer given after a merge names the records it has seen (`merged`) and stands over theirs.
+export const standing = (members, of) => {
+  const held = members.map((m) => [m.id, of(m)]).filter(([, e]) => e);
+  return held.filter(([id]) => !held.some(([, e]) => e.merged?.includes(id))).map(([, e]) => e);
+};
+
+// Two ways of typing one trial name are one name.
+export const trialKey = (name) => String(name ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export const otherTrial = (a, b) => !!trialKey(a) && !!trialKey(b) && trialKey(a) !== trialKey(b);
+
+// The trial of one record and its duplicates, read from their entries and never copied. A name people settled (`agreed.trial`,
+// apart from the verdicts) stands; else the one name the reviewers typed. `split`: two names stand, and there is no group.
+export function trialState(members) {
+  const distinct = (names) => [...new Map(names.map((n) => [trialKey(n), n])).values()];
+  const said = {}; const all = [];
+  for (const who of new Set(members.flatMap((m) => Object.keys(m.human?.[2] ?? {})))) {
+    // An entry without a name stands over no name.
+    const names = distinct(standing(members, (m) => (trialKey(m.human?.[2]?.[who]?.trial) ? m.human[2][who] : null)).map((e) => e.trial));
+    if (names.length) { said[who] = names.join(' / '); all.push(...names); }
+  }
+  const names = distinct(all);
+  const settled = standing(members, (m) => m.agreed?.trial).filter((e) => e.name);
+  if (!settled.length) return { said, names, split: names.length > 1, name: names.length === 1 ? names[0] : '' };
+  const covered = new Set(members.flatMap((m) => m.agreed?.trial?.merged ?? []));
+  const split = distinct(settled.map((e) => e.name)).length > 1 || members.some((m) => !covered.has(m.id) && !m.agreed?.trial?.name
+    && Object.values(m.human?.[2] ?? {}).some((e) => otherTrial(e.trial, settled[0].name)));
+  return { said, names, split, name: split ? '' : settled[0].name };
+}
+
 // The status every list, count and table reads follows the agreed verdicts and nothing else.
-export function settle(r) {
+export function settle(r, members = [r]) {
   const first = r.agreed?.[1];
   const second = goesOn(r) ? r.agreed[2] : null;
   const last = first?.verdict === 'exclude' ? first : second?.verdict ? second : null;
@@ -376,27 +405,23 @@ export function settle(r) {
   Object.assign(r, { status: !last ? 'candidate' : retracted || last.verdict === 'exclude' ? 'excluded' : 'included', reason: retracted ? 'retracted' : last?.reason ?? '' });
   if (last) r.decidedBy = last.by; else delete r.decidedBy;
   // A trial a person named is the group, and the registry link leaves it alone.
-  if (second?.trial) { Object.assign(r, { group: second.trial, groupBy: 'person' }); delete r.linked; } else if (r.groupBy) { r.group = ''; delete r.groupBy; }
+  const trial = goesOn(r) ? trialState(members).name : '';
+  if (trial) { Object.assign(r, { group: trial, groupBy: 'person' }); delete r.linked; } else if (r.groupBy) { r.group = ''; delete r.groupBy; }
 }
 
 // The pooled view of what people entered on a kept record and its duplicates; each entry stays on the record it was made on.
-// An answer given after a merge names the records it has seen (`merged`) and stands over theirs; where two that stand are
-// opposed, the record is open again and `conflict` says for whom.
+// Where two that stand are opposed, the record is open again and `conflict` says for whom.
 function poolDecisions(kept, dups) {
   const members = [{ id: kept.id, ...kept.own }, ...dups];
-  const standing = (of) => {
-    const held = members.map((m) => [m.id, of(m)]).filter(([, e]) => e);
-    return held.filter(([id]) => !held.some(([, e]) => e.merged?.includes(id))).map(([, e]) => e);
-  };
   const human = {}; const agreed = {}; const conflict = [];
   for (const pass of [1, 2]) {
     let clashed = false;
     for (const who of new Set(members.flatMap((m) => Object.keys(m.human?.[pass] ?? {})))) {
-      const said = standing((m) => m.human?.[pass]?.[who]);
+      const said = standing(members, (m) => m.human?.[pass]?.[who]);
       if (new Set(said.map((e) => side(e.verdict))).size > 1) { clashed = true; conflict.push(`pass ${pass} ${who}`); }
       else (human[pass] ??= {})[who] = said.find((e) => e.verdict === 'maybe') ?? said[0];
     }
-    const held = standing((m) => m.agreed?.[pass]);
+    const held = standing(members, (m) => m.agreed?.[pass]);
     const said = held.filter((v) => v.verdict);
     const one = said.find((v) => v.verdict === 'maybe') ?? said[0];
     if (!one) continue;
@@ -423,7 +448,7 @@ function unstamp(records) {
       e.merged = e.merged.filter((id) => rootOf(id) === rootOf(r.id));
       return e.merged.length < had;
     };
-    for (const pass of [1, 2]) {
+    for (const pass of [1, 2, 'trial']) {
       Object.values(own.human?.[pass] ?? {}).forEach(lost);
       const agreed = own.agreed?.[pass];
       // What was derived from a record now gone is derived again by agree. What people settled by hand stays, and so does
@@ -459,7 +484,7 @@ export function repool(review, id, copies = Object.values(review.records).filter
     for (const k of ['pubTypes', 'trialIds', 'foundBy']) kept[k] = union(kept[k], d[k]);
   }
   if (dups.length) poolDecisions(kept, dups);
-  if (review.systematic) settle(kept);
+  if (review.systematic) settle(kept, dups.length ? [{ id, ...kept.own }, ...dups] : [kept]);
 }
 
 // A database gave a kept record newer details: they are its own.
@@ -552,7 +577,7 @@ export function dedupe(review, { merge, keepBoth }) {
   }
   unstamp(records);
   for (const [id, dups] of copies) repool(review, id, dups);
-  if (review.systematic) for (const r of Object.values(records)) settle(r);
+  if (review.systematic) for (const r of Object.values(records)) if (!r.own) settle(r); // a pooled one is settled by repool
   link(review);
   return { certain, uncertain, large };
 }

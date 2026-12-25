@@ -178,7 +178,7 @@ function agreeCommand(topic, o) {
     const taken = rows ? { settledFromFile: settleRows(review, pass, rows) } : {};
     const { reply, disagreements } = agree(review, pass, { semicolon: o.semicolon });
     const file = disagreements && keep(topic, `screening-pass${pass}-disagreements`, disagreements);
-    return { ...reply, ...taken, ...(file ? { sheet: file, next: `the reviewers settle each row (decision, reason, by); then: systematic agree ${topic} --pass ${pass} --file ${file}` } : {}), open: stillOpen(review) };
+    return { ...reply, ...taken, ...(file ? { sheet: file, next: `the reviewers settle each row (decision, reason, by; where trial names differ: trial, by); then: systematic agree ${topic} --pass ${pass} --file ${file}` } : {}), open: stillOpen(review) };
   });
 }
 
@@ -192,6 +192,7 @@ function withdrawCommand(topic, o) {
     reviewer: done.reviewer, pass, [o.yes ? 'removed' : 'wouldRemove']: done.answers,
     [o.yes ? 'reopened' : 'wouldReopen']: { count: done.reopened.length, ids: done.reopened.slice(0, 20) },
     ...(o.yes ? {} : { note: 'nothing changed: run again with --yes to remove' }),
+    ...(done.left.length === 1 ? { oneReviewer: `only ${done.left[0]} is left: what ${done.left[0]} judged alone is settled by that one reviewer again (systematic agree), and the report must say so` } : {}),
   };
 }
 
