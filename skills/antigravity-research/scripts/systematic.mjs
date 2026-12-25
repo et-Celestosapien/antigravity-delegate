@@ -79,16 +79,16 @@ function duplicates(topic, o) {
       const first = authors.split(authors.includes(';') ? ';' : ',').slice(0, 2).join(authors.includes(';') ? ';' : ',');
       return { id, title, authors: first, year, journal, doi, pmid, pubTypes };
     };
-    const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)] }));
+    const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)], ifSame: `systematic dedupe ${topic} --merge ${a},${b}`, ifDifferent: `systematic dedupe ${topic} --keep-both ${a},${b}` }));
     const groups = large.map((g) => ({ ...g, close: `systematic dedupe ${topic} --keep-both ${g.group}` }));
-    const howTo = 'Not every pair in them was asked. --merge any that are one paper; then the close command, as then shown, answers that all the others are different papers.';
+    const howTo = 'Not every pair in them was asked. --merge any that are one paper; then the close command, as then shown, answers that all the others are different papers. Ids in an inner list (joined by = in the file) are merged and stay so.';
     const fullList = join('research', topic, 'duplicates.md');
     const flat = (s) => String(s ?? '-').replace(/\s+/g, ' ');
     writeFileSync(fullList, ['# Duplicates', '', '## Merged (undo: --keep-both <id>,<id>)', '', ...dups.map((r) => `- ${flat(line(r))}`), '',
       '## Uncertain (answer: --merge or --keep-both <id>,<id>[,...])', '',
       ...pairs.flatMap((p) => [`- ${p.why}`, ...p.records.map((r) => `  ${[r.id, r.title, r.authors, r.pubTypes.join(', '), r.year, r.journal, r.doi, r.pmid].map((v) => flat(v || '-')).join(' | ')}`)]),
       ...(groups.length ? ['', '## Large groups', '', howTo, '',
-        ...groups.map((g) => `- ${g.group}: ${flat(g.shared)}: ${g.size} records: ${g.ids.join(', ')}\n  close: ${g.close}`)] : []), ''].join('\n'));
+        ...groups.map((g) => `- ${g.group}: ${flat(g.shared)}: ${g.size} records: ${g.ids.map((one) => [one].flat().join(' = ')).join(', ')}\n  close: ${g.close}`)] : []), ''].join('\n'));
     return {
       records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
       uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,

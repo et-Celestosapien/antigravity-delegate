@@ -106,8 +106,9 @@ function disagree(a, b) {
 // Why these clusters must not become one record (tier: person, or the script's own evidence). Returns [why, idA, idB].
 function conflict(clusters, tier, apart, faces) {
   const members = clusters.flat();
-  const ids = members.map((r) => r.id).filter(apart.heard);
-  if (apart.any(ids, ids)) return ['a pair among them was answered as different'];
+  const ids = members.map((r) => r.id).filter(apart.heard).sort();
+  const pair = apart.between(ids, ids);
+  if (pair) return [`${pair.sort().join(' and ')} were answered as different`];
   if (new Set(members.flatMap(verdicts)).size > 1) return ['opposite decisions'];
   if (members.length > 1 && members.some(registry)) return ['a registry entry is not a duplicate of a paper'];
   if (tier === 'person') return null;
@@ -175,24 +176,34 @@ function startRule(a, b) {
 }
 
 // A person's answers, oldest first: { same, ids } says that all those records are one paper, or all different ones.
-// The latest answer that holds both records of a pair decides about it, so what is saved grows with the answers only.
+// Ids listed together in an inner list were merged when a "different" answer was given: it says nothing about the pairs among them.
+// The latest answer that speaks about both records of a pair decides, so what is saved grows with the answers only.
 function answered(answers) {
-  const sets = answers.map((a) => new Set(a.ids));
+  const places = answers.map((a) => new Map(a.ids.flatMap((one, at) => [one].flat().map((id) => [id, at]))));
   const held = new Map(); // record id -> the answers that hold it
-  sets.forEach((set, n) => { for (const id of set) (held.get(id) ?? held.set(id, []).get(id)).push(n); });
-  const different = (a, b) => {
+  places.forEach((place, n) => { for (const id of place.keys()) (held.get(id) ?? held.set(id, []).get(id)).push(n); });
+  const decider = (a, b) => {
     const mine = held.get(a) ?? [];
-    for (let i = mine.length - 1; i >= 0; i--) if (sets[mine[i]].has(b)) return a !== b && !answers[mine[i]].same;
-    return false;
+    for (let i = mine.length - 1; i >= 0; i--) {
+      const at = places[mine[i]].get(b);
+      if (at !== undefined && (answers[mine[i]].same || at !== places[mine[i]].get(a))) return mine[i];
+    }
+    return -1;
   };
-  return { different, heard: (id) => held.has(id), any: (one, other) => one.some((a) => other.some((b) => different(a, b))) };
+  const different = (a, b) => answers[decider(a, b)]?.same === false;
+  const between = (one, other) => {
+    for (const a of one) for (const b of other) if (different(a, b)) return [a, b];
+    return null;
+  };
+  return { decider, different, between, heard: (id) => held.has(id) };
 }
 
 // `large` names the groups in which not every pair was asked.
 export function findDuplicates(records, { answers = [] } = {}) {
   const sorted = [...records].sort((a, b) => (a.id < b.id ? -1 : 1));
   const byId = new Map(sorted.map((r) => [r.id, r]));
-  const faces = new Map(sorted.map((r) => [r.id, face(r)]));
+  // By its own values: what a kept record received from its duplicates is no evidence about it.
+  const faces = new Map(sorted.map((r) => [r.id, face({ ...r, ...r.own })]));
   const all = [...faces.values()];
   const rootBefore = (id) => byId.get(id).duplicateOf ?? id;
   const parent = new Map(sorted.map((r) => [r.id, r.duplicateOf ?? r.id]));
@@ -227,13 +238,31 @@ export function findDuplicates(records, { answers = [] } = {}) {
   // Only a title that some longer one begins with makes a group.
   const extended = new Set(all.flatMap((f) => starts(f).slice(0, -1)));
   const startKeys = (f) => starts(f).filter((k) => extended.has(k));
-  // Each "same" answer is taken by itself, the newest first: an older one never undoes a newer one.
-  const saidSame = ({ ids }) => {
-    const known = ids.filter((id) => byId.has(id));
-    return known.flatMap((a, i) => known.slice(i + 1).filter((b) => !apart.different(a, b)).map((b) => [faces.get(a), faces.get(b), true, 'answered by a person']));
+  const strength = ['pmid', 'doi', 'title', 'person'];
+  const join = (roots, edges, tier) => {
+    for (const [a, b, why] of edges) {
+      const x = rootBefore(a); const y = rootBefore(b);
+      const link = { why, rank: strength.indexOf(tier) };
+      add(links, x, { ...link, to: y });
+      add(links, y, { ...link, to: x });
+    }
+    const [start, ...rest] = roots;
+    groups.set(start, roots.flatMap((r) => groups.get(r)));
+    for (const r of rest) { parent.set(r, start); groups.delete(r); }
   };
+  // Why the groups of two records must stay apart, whatever a person said of the two.
+  const against = (a, b) => (find(a) === find(b) ? null : conflict([groups.get(find(a)), groups.get(find(b))], 'person', apart, faces)?.[0]);
+  // Each "same" answer by itself, the newest first. Of the records it still connects, those that nothing keeps from any other are joined.
+  const said = answers.map(({ same, ids }, n) => ({ same, n, ids: ids.filter((id) => byId.has(id)) })).filter((a) => a.same).reverse();
+  for (const connected of said.flatMap(({ ids }) => ids.reduce((sets, id) => {
+    const near = sets.filter((set) => set.some((other) => !apart.different(id, other)));
+    return [...sets.filter((set) => !near.includes(set)), [...near.flat(), id]];
+  }, []))) {
+    const named = [...new Map(connected.map((id) => [find(id), id])).values()];
+    const free = named.filter((a) => !named.some((b) => against(a, b)));
+    if (free.length > 1) join(free.map(find), free.slice(1).map((id) => [free[0], id, 'answered by a person']), 'person');
+  }
   const tiers = [
-    ...answers.filter((a) => a.same).reverse().map((a) => ['person', () => saidSame(a)]),
     ['pmid', () => {
       const first = new Map();
       return all.filter((f) => f.pmid).flatMap((f) => (first.has(f.pmid) ? [[first.get(f.pmid), f, true, 'same PubMed ID']] : (first.set(f.pmid, f), [])));
@@ -246,7 +275,6 @@ export function findDuplicates(records, { answers = [] } = {}) {
     ]],
   ];
   // Strong evidence first. A connected set is merged only as a whole and only without a conflict: none is bridged, whatever the order.
-  const strength = ['pmid', 'doi', 'title', 'person'];
   for (const [tier, edgesOf] of tiers) {
     const sure = [];
     for (const [a, b, certain, why] of edgesOf()) (certain ? sure : doubts).push([a.id, b.id, why]);
@@ -275,15 +303,7 @@ export function findDuplicates(records, { answers = [] } = {}) {
         if (p) doubts.push([p, q, reason]);
         continue;
       }
-      for (const [a, b, why] of edges) {
-        const x = rootBefore(a); const y = rootBefore(b);
-        const link = { why, rank: strength.indexOf(tier) };
-        add(links, x, { ...link, to: y });
-        add(links, y, { ...link, to: x });
-      }
-      for (const r of roots.slice(1)) parent.set(r, start);
-      groups.set(start, roots.flatMap((r) => groups.get(r)));
-      for (const r of roots.slice(1)) groups.delete(r);
+      join(roots, edges, tier);
     }
   }
 
@@ -300,35 +320,49 @@ export function findDuplicates(records, { answers = [] } = {}) {
     for (const r of rest) certain.push([keep.id, r.id, way.get(r.id).why]);
   }
 
-  // A doubt is about the two records that would be kept, asked once.
+  const large = new Map();
+  const name = (shared, ids) => {
+    const group = `G-${createHash('sha256').update(JSON.stringify(ids)).digest('hex').slice(0, 8)}`;
+    if (!large.has(group)) large.set(group, { group, shared, size: ids.flat().length, ids });
+  };
   const pairOf = (x, y) => [keptAs.get(x), keptAs.get(y)].sort();
   const held = new Map(); // the answered records under each record that would be kept, worked out once
   const heardIn = (root) => held.get(root) ?? held.set(root, groups.get(root).map((r) => r.id).filter(apart.heard)).get(root);
-  const separated = (x, y) => apart.any(heardIn(x), heardIn(y));
-  const uncertain = new Map();
+  const separated = (x, y) => !!apart.between(heardIn(x), heardIn(y));
+  const uncertain = []; const asked = new Set();
+  // A pair answered as the same that is still apart stays a question, about the very records named; more than six of one answer are a group.
+  for (const { ids, n } of said) {
+    const open = ids.flatMap((a, i) => ids.slice(i + 1).filter((b) => find(a) !== find(b) && apart.decider(a, b) === n).map((b) => [a, b]));
+    const why = ([a, b]) => `you said same, but ${[[a, b], ...ids.flatMap((c) => [[a, c], [b, c]])].reduce((found, two) => found ?? against(...two), null)}`;
+    for (const [a, b] of open) asked.add(pairOf(find(a), find(b)).join());
+    if (open.length <= 6) { uncertain.push(...open.map((pair) => [...pair, why(pair)])); continue; }
+    const parts = new Map();
+    for (const id of new Set(open.flat().sort())) add(parts, find(id), id);
+    name(why(open[0]), [...parts.values()].map((one) => (one.length > 1 ? one : one[0])));
+  }
+  // Any other doubt is about the two records that would be kept, asked once.
   for (const [a, b, why] of doubts) {
     const x = find(a); const y = find(b);
     if (x === y) continue;
     const pair = pairOf(x, y);
-    if (!uncertain.has(pair.join()) && !separated(x, y)) uncertain.set(pair.join(), [...pair, why]);
+    if (asked.has(pair.join()) || separated(x, y)) continue;
+    asked.add(pair.join());
+    uncertain.push([...pair, why]);
   }
 
-  const large = new Map();
   for (const { shared, bucket, judge } of crowds) {
     const roots = bucket.map((f) => find(f.id));
     if (new Set(roots).size < 2) continue;
     let budget = 1e6; // a group too large to check through is named too
     const unasked = (a, i) => bucket.some((b, j) => {
       if (j <= i || roots[i] === roots[j]) return false;
-      return !separated(roots[i], roots[j]) && !uncertain.has(pairOf(roots[i], roots[j]).join()) && (--budget < 0 || !!judge(a, b));
+      return !separated(roots[i], roots[j]) && !asked.has(pairOf(roots[i], roots[j]).join()) && (--budget < 0 || !!judge(a, b));
     });
     if (!bucket.some(unasked)) continue;
     // The records that are still kept: an answer about the group is about them.
-    const ids = [...new Set(roots.map((r) => keptAs.get(r)))].sort();
-    const group = `G-${createHash('sha256').update(ids.join()).digest('hex').slice(0, 8)}`;
-    large.set(group, { group, shared, size: ids.length, ids });
+    name(shared, [...new Set(roots.map((r) => keptAs.get(r)))].sort());
   }
-  return { certain, uncertain: [...uncertain.values()], ...(large.size ? { large: [...large.values()] } : {}) };
+  return { certain, uncertain, ...(large.size ? { large: [...large.values()] } : {}) };
 }
 
 const DECISION = ['status', 'reason', 'decidedBy'];
@@ -345,18 +379,20 @@ function restore(r) {
 }
 
 // The kept record as its own values plus what its duplicates have, computed afresh.
-export function repool(review, id) {
+export function repool(review, id, copies = Object.values(review.records).filter((r) => r.duplicateOf === id)) {
   const kept = review.records[id];
   restore(kept);
-  const dups = Object.values(review.records).filter((r) => r.duplicateOf === id).sort((a, b) => (a.id < b.id ? -1 : 1));
-  if (dups.length) kept.own = snapshot(kept);
+  const dups = copies.sort((a, b) => (a.id < b.id ? -1 : 1));
+  if (dups.length) {
+    kept.own = snapshot(kept);
+    kept.sources = [...new Map([kept, ...dups].flatMap((r) => r.sources ?? []).map((s) => [`${s.name}\n${s.id}`, s])).values()];
+  }
   for (const d of dups) {
     for (const k of ['pmid', 'pmcid', 'doi', 'authors', 'journal', 'year']) kept[k] ||= d[k];
     if (d.abstract.length > kept.abstract.length) kept.abstract = d.abstract;
     kept.openAccess ||= d.openAccess && kept.pmcid === d.pmcid;
     kept.retracted ||= d.retracted;
     for (const k of ['pubTypes', 'trialIds', 'foundBy']) kept[k] = union(kept[k], d[k]);
-    kept.sources = [...new Map([...(kept.sources ?? []), ...(d.sources ?? [])].map((s) => [`${s.name}\n${s.id}`, s])).values()];
   }
   if (kept.retracted && kept.status === 'included') {
     if (!kept.own?.retracted) kept.overruled = Object.fromEntries(DECISION.filter((k) => k in kept).map((k) => [k, kept[k]]));
@@ -405,12 +441,12 @@ export function dedupe(review, { merge, keepBoth }) {
     return ids.sort();
   };
   review.answers ??= [];
-  const say = (same, ids) => { review.answers = [...review.answers.filter((a) => a.same !== same || a.ids.join() !== ids.join()), { same, ids }]; };
+  const say = (same, ids) => { review.answers = [...review.answers.filter((a) => a.same !== same || JSON.stringify(a.ids) !== JSON.stringify(ids)), { same, ids }]; };
   if (merge !== undefined) {
     const ids = listed(merge, '--merge');
     const groups = [...new Set(ids.map(rootOf))].map((root) => groupOf(root));
     if (groups.length > 1) {
-      const nobody = { heard: () => false, any: () => false };
+      const nobody = answered([]);
       const against = conflict(groups, 'person', nobody)?.[0];
       if (against) throw new Error(`not merged: ${against}${against === 'opposite decisions' ? ': screen them so that they agree, then merge' : ''}`);
       // This answer settles the pairs among the ids named; any other "different" one between these groups stands.
@@ -434,19 +470,24 @@ export function dedupe(review, { merge, keepBoth }) {
     } else ids = listed(keepBoth, '--keep-both');
     say(false, ids);
     // A group that holds two of them comes apart whole; what is still certain is merged again below.
-    const roots = ids.map(rootOf);
+    const roots = ids.map((one) => rootOf([one].flat()[0]));
     for (const root of new Set(roots.filter((r, i) => roots.indexOf(r) !== i))) {
       groupOf(root).forEach(release);
       repool(review, root);
     }
   }
   const { certain, uncertain, large = [] } = findDuplicates(Object.values(records), review);
+  const copies = new Map(certain.map(([keep]) => [keep, []]));
+  const moved = new Map(certain.map(([keep, drop]) => [drop, keep]));
   for (const [keep, drop, why] of certain) {
     restore(records[drop]);
-    for (const r of Object.values(records)) if (r.duplicateOf === drop) r.duplicateOf = keep;
     Object.assign(records[drop], { duplicateOf: keep, duplicateWhy: why });
   }
-  for (const id of new Set(certain.map(([keep]) => keep))) repool(review, id);
+  for (const r of Object.values(records)) {
+    if (moved.has(r.duplicateOf)) r.duplicateOf = moved.get(r.duplicateOf);
+    copies.get(r.duplicateOf)?.push(r);
+  }
+  for (const [id, dups] of copies) repool(review, id, dups);
   link(review);
   return { certain, uncertain, large };
 }

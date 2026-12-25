@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findDuplicates } from '../scripts/duplicates.mjs';
+import { dedupe, findDuplicates } from '../scripts/duplicates.mjs';
 import { parseExport } from '../scripts/sources.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -98,6 +98,13 @@ test('10,000 records under 10 seconds, also with one title repeated', () => {
   const f = findDuplicates(many);
   assert.ok(Date.now() - began < 10_000);
   assert.equal(f.certain.length, 3000);
+  // Written into the review too, as 5,000 pairs and as one paper.
+  for (const [title, merges] of [[(i) => `Study number ${i >> 1} of dapagliflozin`, 5000], [() => TITLE, 9999]]) {
+    const records = Object.fromEntries(many.map((r, i) => [r.id, rec(r.id, { title: title(i) })]));
+    const start = Date.now();
+    assert.equal(dedupe({ records }, {}).certain.length, merges);
+    assert.ok(Date.now() - start < 10_000);
+  }
 });
 
 test('signs that tell two studies apart are never certain; spelling differences are', () => {
@@ -239,6 +246,89 @@ test('10,000 abstracts and papers of one author under 10 seconds', () => {
     findDuplicates(many);
     assert.ok(Date.now() - began < 10_000);
   }
+});
+
+test('random answers: the latest decides each pair, and no answer is dropped in silence', () => {
+  let seed = 20261225;
+  const random = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 2 ** 32 * n); };
+  const key = (a, b) => [a, b].sort().join();
+  const NAMES = [...'ABCDEFGH'];
+  const special = { A: { doi: '10.1000/x', title: 'One shared title of a trial' }, B: { doi: '10.1000/x', title: 'One shared title of a trial' }, C: { pmid: '7' }, D: { pmid: '7' }, E: { status: 'included' }, F: { status: 'excluded', reason: 'x' }, G: { status: 'included' } };
+  const evidence = ['A,B', 'C,D'];
+  let refused = 0; let named = 0; let listed = 0;
+  for (let round = 0; round < 400; round++) {
+    const records = NAMES.map((id) => rec(id, { title: `Subject ${id} of its own`, ...special[id] }));
+    const review = { topic: 'a', records: Object.fromEntries(records.map((r) => [r.id, r])) };
+    const original = structuredClone(review.records);
+    const latest = new Map(); // the model: pair -> what the last accepted answer that names both said
+    let accepted = 0; let found;
+    const root = (id) => review.records[id].duplicateOf ?? id;
+    const every = (list, f) => list.forEach((a, i) => list.slice(i + 1).forEach((b) => f(a, b)));
+    const answer = (option, value) => {
+      const before = structuredClone(review.records); const said = review.answers?.length ?? 0;
+      const group = found?.large.find((g) => g.group === value);
+      try { found = dedupe(review, { [option]: value }); } catch (error) {
+        assert.match(error.message, /^not merged: /);
+        assert.deepEqual([review.records, review.answers?.length ?? 0], [before, said]);
+        refused++;
+        return error.message;
+      }
+      accepted++;
+      // The records of a group that stand together are merged: closing it says nothing about them.
+      const parts = (group?.ids ?? value.split(',')).map((p) => [p].flat());
+      every(parts, (x, y) => x.forEach((a) => y.forEach((b) => latest.set(key(a, b), option === 'merge'))));
+      check();
+      return null;
+    };
+    const check = () => {
+      const at = JSON.stringify([round, review.answers, found]);
+      assert.ok(review.answers.length <= accepted, at);
+      assert.deepEqual(Object.keys(review.records), NAMES);
+      for (const id of NAMES) assert.equal(review.records[root(id)].duplicateOf, undefined, `chain ${at}`);
+      const open = new Map(found.uncertain.map(([a, b, why]) => [key(a, b), why]));
+      for (const g of found.large) every(g.ids, (x, y) => [x].flat().forEach((a) => [y].flat().forEach((b) => open.set(key(a, b), g.shared))));
+      const connected = (linked) => {
+        const part = new Map(NAMES.map((id) => [id, id]));
+        every(NAMES, (a, b) => { if (linked(a, b)) { const [x, y] = [part.get(a), part.get(b)]; for (const id of NAMES) if (part.get(id) === x) part.set(id, y); } });
+        return part;
+      };
+      // Nothing unconnected may be merged; what answers connect is merged when nothing speaks against any of it.
+      const part = connected((a, b) => latest.get(key(a, b)) ?? evidence.includes(key(a, b)));
+      const told = connected((a, b) => latest.get(key(a, b)));
+      const opposed = (a, b) => latest.get(key(a, b)) === false || new Set([a, b].map((id) => original[id].status).filter((v) => v !== 'candidate')).size > 1;
+      every(NAMES, (a, b) => {
+        const one = root(a) === root(b); const said = latest.get(key(a, b));
+        if (one) assert.ok(said !== false && part.get(a) === part.get(b), `${a}${b} merged ${at}`);
+        if (one) assert.ok(!opposed(a, b), `${a}${b} opposite ${at}`);
+        if (said && !one) assert.match(open.get(key(a, b)) ?? '', /^you said same, but /, `${a}${b} not asked ${at}`);
+        const between = (f) => NAMES.some((x) => root(x) === root(a) && NAMES.some((y) => root(y) === root(b) && f(x, y)));
+        if (!one && evidence.includes(key(a, b))) assert.ok(between((x, y) => open.has(key(x, y)) || latest.get(key(x, y)) === false), `${a}${b} evidence lost ${at}`);
+        if (one || told.get(a) !== told.get(b)) return;
+        const set = NAMES.filter((id) => part.get(id) === part.get(a));
+        assert.ok(set.some((x) => set.some((y) => x !== y && opposed(x, y))), `${a}${b} came apart ${at}`);
+      });
+      named += found.large.length; listed += found.uncertain.length;
+      const once = structuredClone(review);
+      const again = dedupe(review, {});
+      assert.deepEqual([review, again.uncertain, again.large, again.certain], [once, found.uncertain, found.large, []], at);
+      const shuffled = Object.values(structuredClone(review.records)).map((r) => [random(1000), r]).sort((a, b) => a[0] - b[0]).map(([, r]) => r);
+      assert.deepEqual(findDuplicates(shuffled, review), findDuplicates(Object.values(review.records), review), at);
+    };
+    for (let step = 0; step < 10; step++) {
+      const ids = NAMES.map((id) => [random(1000), id]).sort((a, b) => a[0] - b[0]).map(([, id]) => id).slice(0, 2 + random(random(2) ? 5 : 1));
+      const error = answer(random(5) < 3 ? 'merge' : 'keepBoth', ids.join());
+      const full = error?.match(/--merge (\S+)$/)?.[1];
+      if (full && random(2)) assert.equal(/opposite/.test(answer('merge', full) ?? 'opposite'), true, 'the command in a refusal works');
+    }
+    // Every question can be closed with the command shown.
+    for (let left = 40; found.uncertain.length || found.large.length; left--) {
+      assert.ok(left, `never closed ${JSON.stringify([review.answers, found])}`);
+      answer('keepBoth', found.large[0]?.group ?? found.uncertain[0].slice(0, 2).join());
+    }
+    answer('keepBoth', NAMES.join());
+    assert.deepEqual(review.records, original);
+  }
+  assert.ok(refused > 100 && named > 50 && listed > 100, `${refused} ${named} ${listed}`);
 });
 
 function sandbox(t) {
@@ -608,4 +698,50 @@ test('an earlier answer that links a third record is not bridged in silence', as
   const refused = await s.dedupe('--merge', `${P},${E}`);
   if (refused.code === 0) assert.equal(s.state().records[E].duplicateOf, P, 'accepted, so it must have happened');
   else assert.deepEqual(s.state(), before);
+});
+
+test('dedupe: four merged, two of them kept apart: the others stay, the rest is asked until answered', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  const lines = [0, 1, 2, 3].map(SUPPLEMENT).map((l) => l.slice(0, 2));
+  await s.imported('Embase', ...lines);
+  const [A, B, C, D] = lines.map(idOf).sort();
+  const run = (command) => { const [name, , ...rest] = command.split(' '); assert.equal(name, 'systematic'); return s.dedupe(...rest.slice(1)); };
+  assert.equal((await s.dedupe('--merge', [A, B, C, D].join())).json.duplicates, 3);
+  let r = await s.dedupe('--keep-both', `${A},${B}`);
+  assert.equal(s.state().records[D].duplicateOf ?? s.state().records[C].duplicateOf, s.state().records[D].duplicateOf ? C : D);
+  const open = (reply) => reply.json.uncertain.map((p) => p.records.map((x) => x.id).join()).sort();
+  assert.deepEqual([r.json.duplicates, open(r)], [1, [`${A},${C}`, `${A},${D}`, `${B},${C}`, `${B},${D}`]], r.err);
+  for (const p of r.json.uncertain) assert.equal(p.why, `you said same, but ${A} and ${B} were answered as different`);
+  const list = readFileSync(join(s.root, r.json.fullList), 'utf8');
+  assert.ok(list.includes(r.json.uncertain[0].why));
+  // A belongs with C and D after all; B then does not, and that is still asked.
+  r = await run(r.json.uncertain.find((p) => p.records[0].id === A).ifSame);
+  assert.deepEqual([r.json.duplicates, open(r)], [2, [`${B},${C}`, `${B},${D}`]], r.err);
+  assert.deepEqual(open(await s.dedupe()), open(r));
+  // Saying it again for B would join it with A: refused, with the command that says so of all.
+  const refused = await run(r.json.uncertain[0].ifSame);
+  assert.equal(refused.code, 1);
+  const before = s.state();
+  while (r.json.uncertainPairs) r = await run(r.json.uncertain[0].ifDifferent);
+  assert.deepEqual([r.json.duplicates, s.state().answers.length - before.answers.length], [2, 2]);
+  s.edit((state) => { Object.assign(state, before); });
+  assert.deepEqual([(r = await run(refused.err.match(/systematic dedupe a --merge \S+/)[0])).json.duplicates, r.json.uncertainPairs], [3, 0], r.err);
+});
+
+test('dedupe: many open pairs of one answer are one named group, and closing it leaves what is merged', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  const lines = Array.from({ length: 12 }, (_, i) => SUPPLEMENT(i).slice(0, 2));
+  await s.imported('Embase', ...lines);
+  const ids = lines.map(idOf).sort();
+  await s.dedupe('--merge', ids.join());
+  const r = await s.dedupe('--keep-both', `${ids[0]},${ids[1]}`);
+  assert.deepEqual([r.json.duplicates, r.json.uncertainPairs, r.json.largeGroups?.length], [9, 0, 1], r.err);
+  const [group] = r.json.largeGroups;
+  assert.deepEqual([group.size, group.ids], [12, [ids[0], ids[1], ids.slice(2)]]);
+  assert.match(group.shared, /^you said same, but /);
+  assert.ok(readFileSync(join(s.root, r.json.fullList), 'utf8').includes(`${ids[2]} = ${ids[3]}`));
+  const closed = await s.dedupe('--keep-both', group.group);
+  assert.deepEqual([closed.json.duplicates, closed.json.uncertainPairs, closed.json.largeGroups], [9, 0, undefined], closed.err);
 });
