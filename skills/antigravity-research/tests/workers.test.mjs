@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -66,8 +66,9 @@ describe('workers', { concurrency: true }, () => {
     assert.equal(r.code, 0, r.err);
     assert.equal(r.out.trim(), 'MED-1: 9/9 facts ok');
     const [call] = s.calls();
-    assert.ok(relative(s.root, call.cwd).startsWith('..'));
-    assert.ok(!relative(tmpdir(), call.cwd).startsWith('..'));
+    // The worker reports its folder with links resolved: on macOS tmpdir() is one.
+    assert.ok(relative(realpathSync(s.root), call.cwd).startsWith('..'));
+    assert.ok(!relative(realpathSync(tmpdir()), call.cwd).startsWith('..'));
     assert.equal(existsSync(call.cwd), false);
     assert.equal(value(call, '--model'), 'gemini-4-hydrogen-high');
     assert.equal(value(call, '--mode'), 'accept-edits');
