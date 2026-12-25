@@ -111,7 +111,7 @@ function start(topic, o) {
   locked(topic, () => { taken(); save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} }); });
   const where = `review folder: ${resolve(dir)}`;
   if (!quota) return `quota unavailable\n\n${where}`;
-  return ['| Quota | Before | Resets |', '|---|---|---|',
+  return ['| Antigravity quota left | Before | Resets |', '|---|---|---|',
     ...Object.entries(quota).flatMap(([pool, windows]) => Object.entries(windows).map(([name, b]) =>
       `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`)), '', where].join('\n');
 }

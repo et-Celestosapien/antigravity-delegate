@@ -47,13 +47,13 @@ agy-run start <id> --packet <file> --allow src/orders/ --allow tests/test_orders
 - `--link .venv` or `--link node_modules` shares installed dependencies; `--copy .env` brings a development env file. Without them, tests in a fresh worktree usually cannot run.
 - The worker starts from the last commit. If it needs the user's uncommitted work, say so and ask before committing it.
 
-Run it in the background. As soon as it is running, send the user this message (they cannot see command output, and they want the quota as it was before the work):
+Run it in the background. As soon as it is running, **end your turn with this message**; you are notified when the worker ends. The user cannot see command output, wants the quota as it was before the work, and gets text written between two commands only as a one-line summary:
 
 > Antigravity is now writing <what>, because <why it is worth handing over>. Quota before this task:
 >
 > <the quota table from preflight, every row, even when nothing is low>
 
-They do not need to approve each packet. Keep working; you are notified when it ends. For two or more packets read `references/orchestration.md`.
+They do not need to approve each packet. If you have other work to do first, do it, and put this message at the top of the next one that ends your turn. For two or more packets read `references/orchestration.md`.
 
 ## 5. Act on the verdict
 | `verdict` | Meaning | Next |

@@ -43,7 +43,7 @@ describe('agy-run', { concurrency: 4 }, () => {
     execFileSync('git', ['-C', s.tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'add']);
     const done = await s.run(['finish', 'a', '--outcome', 'accepted']);
     assert.equal(done.code, 0);
-    assert.match(done.stdout, /\| Quota \| Before \| After \| Used \| Resets \|/);
+    assert.match(done.stdout, /\| Antigravity quota left \| Before \| After \| Used \| Resets \|/);
     assert.match(done.stdout, /\| gemini 5h \| \d/);
     assert.ok(!existsSync(s.tree));
     assert.match(s.git('branch', '--list', 'agy/a'), /agy\/a/);

@@ -84,7 +84,7 @@ test('start: topic is checked, quota table printed, nothing overwritten', async 
   for (const bad of ['../x', 'A', '-a', 'a/b']) assert.equal((await s.run(['start', bad, '--anywhere', '--question', q])).code, 1, bad);
   const first = await s.start();
   assert.equal(first.code, 0, first.err);
-  assert.match(first.out, /^\| Quota \| Before \| Resets \|/);
+  assert.match(first.out, /^\| Antigravity quota left \| Before \| Resets \|/);
   assert.match(first.out, /\| gemini weekly \| 90% \|/);
   assert.doesNotMatch(first.out, /After/);
   assert.equal(readFileSync(join(s.root, 'research', 'a', '.gitignore'), 'utf8'), 'papers/\n');

@@ -15,10 +15,12 @@ On Windows run these commands with the Bash tool and single-quote `--query`: Win
 - **Confidentiality.** Search terms go to Europe PMC and Google; the question, every record's abstract, the paper text and the summary's sentences go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
 
 ## When the user sees the quota
-The user cannot see command output, and a table left in it does not exist for them. Copy the whole table, its `Before` heading unchanged, into your own reply text:
-1. **First message:** the table `start` prints (a resumed review: the one `finish` prints), sent before you run anything else.
-2. **Approval message** (step 4): the same table again, at the top.
+The user cannot see command output, and what you write between two commands reaches them only as a one-line summary. Only a message that ends your turn arrives whole, so the table goes there. Copy it whole, its `Before` heading unchanged:
+1. **Approval message** (step 4): at the top, the table `start` printed (a resumed review: the one `finish` prints). It shows the quota as it was before the work.
+2. **Every other message that ends your turn while the review is unfinished**, such as while a command runs in the background: the same table.
 3. **End of the last reply:** the before-and-after table the last `finish` prints. It closes the reply, with nothing after it.
+
+The figures are Antigravity's own pools and show what is **left**: 100% is untouched, and its `claude` rows are not the user's Claude plan.
 
 If the review stops early (low quota, a failure, the user cancels), run `finish` anyway: it prints the table even when `summary.md` is missing. End with that table.
 
@@ -27,7 +29,7 @@ Write `question.json` (in `research/<topic>/`, or a temporary folder named by fu
 ```
 research start <topic> --question <question.json>
 ```
-Send the quota table now. "quota unavailable": say that instead. If the review already exists, do not `start`: resume it (see "If it stops midway"). If the question or a rule changes, start a new topic: suggestions and decisions belong to the old one.
+Keep the quota table it prints for the approval message. "quota unavailable": say that there instead. If the review already exists, do not `start`: resume it (see "If it stops midway"). If the question or a rule changes, start a new topic: suggestions and decisions belong to the old one.
 
 ## 2. Search
 ```

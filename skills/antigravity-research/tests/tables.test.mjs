@@ -216,7 +216,7 @@ From 1 search, 2 papers were found and 2 included.
 `);
     assert.deepEqual(problems(r.out), [], r.out);
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /\| Quota \| Before \| After \| Used \| Resets \|/);
+    assert.match(r.out, /\| Antigravity quota left \| Before \| After \| Used \| Resets \|/);
     assert.match(r.out, /\| gemini weekly \| 95% \| 90% \| 5% \|/);
     assert.match(r.out.trim().split('\n').at(-1), /^\| claude/);
   });
@@ -350,7 +350,7 @@ with drug [1].
     assert.match(found[6], /^line 9: 77 /);
     assert.match(found[7], /^line 12: 49\.4 /);
     assert.match(found[8], /^line 13: 31\.5 /);
-    assert.match(r.out, /\| Quota \| Before \| After \|/);
+    assert.match(r.out, /\| Antigravity quota left \| Before \| After \|/);
   });
 
   test('finish: a table that cannot be written is named, and the summary is still checked', async (t) => {
@@ -396,7 +396,7 @@ with drug [1].
     const none_ = await s.run('finish');
     assert.equal(none_.code, 1);
     assert.match(none_.out, /summary\.md/);
-    assert.match(none_.out, /\| Quota \| Before \| After \|/);
+    assert.match(none_.out, /\| Antigravity quota left \| Before \| After \|/);
     s.summary('# R\n\nNothing to add.\n');
     const r = await s.run('finish', { FAKE_GEMINI: 'unreadable' });
     assert.equal(r.code, 0, r.err);
