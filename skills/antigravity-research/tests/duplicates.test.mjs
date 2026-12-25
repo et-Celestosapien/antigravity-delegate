@@ -350,9 +350,9 @@ function sandbox(t) {
   // One person's sheets for both passes: { id, include, reason }.
   const decide = async (decisions) => {
     for (const [pass, list] of [[1, decisions], [2, decisions.filter((d) => d.include)]]) {
-      const rows = list.map((d) => `${d.id},${d.include ? 'include' : 'exclude'},${d.reason ?? ''}\n`).join('');
+      const rows = list.map((d) => `${d.id},${d.include ? 'include' : 'exclude'},${d.reason ?? ''},a pass ${pass} AB\n`).join('');
       if (!rows) continue;
-      for (const args of [['collect', 'a', '--pass', `${pass}`, '--reviewer', 'ab', '--file', file('d.csv', `id,decision,reason\n${rows}`)], ['agree', 'a', '--pass', `${pass}`]]) {
+      for (const args of [['collect', 'a', '--pass', `${pass}`, '--reviewer', 'ab', '--file', file('d.csv', `id,decision,reason,sheet\n${rows}`)], ['agree', 'a', '--pass', `${pass}`]]) {
         const r = await systematic(args);
         assert.equal(r.code, 0, r.err);
       }

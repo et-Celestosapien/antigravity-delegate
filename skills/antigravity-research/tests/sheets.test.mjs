@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseCsv } from '../scripts/sheets.mjs';
+import { dedupe } from '../scripts/duplicates.mjs';
+import { agree, collect, decoded, parseCsv } from '../scripts/sheets.mjs';
 import { toCsv } from '../scripts/tables.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -83,13 +84,11 @@ test('sheet: the columns, AI only on request, nobody else\'s answers, people onl
   assert.equal(made.code, 0, made.err);
   assert.equal(made.json.records, 4);
   const rows = s.rowsOf(made.json.sheet);
-  assert.deepEqual(rows[0], ['id', 'title', 'year', 'abstract', 'link', 'decision', 'reason']);
-  assert.deepEqual(rows[1], [A, 'Trial number 101 of the drug', '2022', 'Abstract 101, randomised.', 'https://europepmc.org/article/MED/101', '', '']);
+  assert.deepEqual(rows[0], ['id', 'title', 'year', 'abstract', 'link', 'decision', 'reason', 'sheet']);
+  assert.deepEqual(rows[1], [A, 'Trial number 101 of the drug', '2022', 'Abstract 101, randomised.', 'https://europepmc.org/article/MED/101', '', '', 'a pass 1 AB']);
   const text = readFileSync(join(s.root, made.json.sheet), 'utf8');
   assert.ok(text.startsWith('\uFEFF') && !text.includes('secret'));
   assert.match(made.json.sheet, /research.a.screening-pass1-AB\.csv$/);
-  const withAi = s.rowsOf((await s.sheet(1, 'ab', '--with-ai')).json.sheet);
-  assert.deepEqual(withAi[0].slice(7), ['claude', 'claude reason', 'gemini', 'gemini reason']);
   for (const who of ['claude', 'Gemini', 'AI', 'agy', 'A B', '../x', '']) assert.equal((await s.sheet(1, who)).code, 1, who);
   const refused = await s.research('screen', 'a', '--decisions', s.file('d.json', `[{"id":"${A}","include":true}]`));
   assert.match(refused.err, /only people decide.*systematic sheet.*collect.*agree.*suggest.*--by claude/);
@@ -150,20 +149,21 @@ test('collect: any problem saves nothing and names the row', async (t) => {
     assert.match(r.err, why);
     assert.equal(s.raw(), before);
   };
-  const head = 'id,decision,reason\n';
-  await bad(`${head}${A},include,\n12/05/2025,include,\n`, /nothing saved.*row 3: unknown id "12\/05\/2025"/);
-  await bad(`${head}${A},include,\n101,,\n`, /row 3: unknown id "101"/);
-  await bad(`${head}${A},include,\n${A},include,\n`, /row 3: MED-101 is in row 2 too/);
-  await bad(`${head}${A},include,\n${B},yes,\n`, /row 3: MED-102: "yes" is not include, exclude or maybe/);
-  await bad(`${head},include,\n`, /row 2: unknown id ""/);
-  await bad('id,decision\nMED-101,include\n', /no column "reason"/);
-  await bad('id,decision,reason,Decision\n', /more than one column "decision"/);
-  await bad(`${head}${A},include,"not closed\n${B},include,\n`, /row 2: a quotation mark is not closed/);
-  await bad(`${head}${A},include,two, cells\n`, /row 2: more cells than the header/);
+  const head = 'id,decision,reason,sheet\n';
+  const AB = 'a pass 1 AB';
+  await bad(`${head}${A},include,,${AB}\n12/05/2025,include,,${AB}\n`, /nothing saved.*row 3: unknown id "12\/05\/2025"/);
+  await bad(`${head}${A},include,,${AB}\n101,,,${AB}\n`, /row 3: unknown id "101"/);
+  await bad(`${head}${A},include,,${AB}\n${A},include,,${AB}\n`, /row 3: MED-101 is in row 2 too/);
+  await bad(`${head}${A},include,,${AB}\n${B},yes,,${AB}\n`, /row 3: MED-102: "yes" is not include, exclude or maybe/);
+  await bad(`${head},include,,${AB}\n`, /row 2: unknown id ""/);
+  await bad('id,decision,sheet\nMED-101,include,a pass 1 AB\n', /no column "reason"/);
+  await bad('id,decision,reason,sheet,Decision\n', /more than one column "decision"/);
+  await bad(`${head}${A},include,"not closed\n${B},include,,\n`, /row 2: a quotation mark is not closed/);
+  await bad(`${head}${A},include,two,${AB}, cells\n`, /row 2: more cells than the header/);
   await bad('id;decision;reason;by\nMED-101;include;;AB\n', /sheet of disagreements/);
-  await bad(Buffer.from(`${head}${A},include,\n`, 'utf16le'), /no column "id"/); // UTF-16 without its mark
+  await bad(Buffer.from(`${head}${A},include,,${AB}\n`, 'utf16le'), /no column "id"/); // UTF-16 without its mark
   assert.equal((await s.collect(1, 'claude', made)).code, 1);
-  assert.match((await s.collect(2, 'ab', s.filled(made, { [A]: 'include' }))).err, /not agreed as include or maybe at pass 1/);
+  assert.match((await s.collect(2, 'ab', s.filled(made, { [A]: { decision: 'include', sheet: 'a pass 2 AB' } }))).err, /not agreed as include or maybe at pass 1/);
   assert.equal(s.raw(), before);
 });
 
@@ -210,8 +210,8 @@ test('agree: equal answers settle, kappa, the others go to a sheet people decide
   assert.deepEqual([records[B].status, records[B].reason, records[B].decidedBy], ['excluded', 'no surgery', 'AB + CD']);
   assert.deepEqual([C, D, E].map((id) => records[id].agreed), [undefined, undefined, undefined]);
   const rows = s.rowsOf(r.sheet);
-  assert.deepEqual(rows[0], ['id', 'title', 'year', 'link', 'AB decision', 'AB reason', 'CD decision', 'CD reason', 'decision', 'reason', 'by']);
-  assert.deepEqual(rows[1].slice(4), ['include', '', 'exclude', '\'=single arm', '', '', '']);
+  assert.deepEqual(rows[0], ['id', 'title', 'year', 'link', 'AB decision', 'AB reason', 'CD decision', 'CD reason', 'decision', 'reason', 'by', 'sheet']);
+  assert.deepEqual(rows[1].slice(4), ['include', '', 'exclude', '\'=single arm', '', '', '', 'a pass 1 disagreements']);
   const before = s.raw();
   const refuse = async (answers, why) => {
     const bad = await s.systematic('agree', 'a', '--pass', '1', '--file', s.filled(r.sheet, answers));
@@ -242,7 +242,7 @@ test('agree: equal answers settle, kappa, the others go to a sheet people decide
   assert.deepEqual([after.disagreements.ids, after.agreed.include], [[A, D], 1]); // C: both now include
 });
 
-test('agree: one reviewer settles alone and it is said; a second then opens what they have not judged', async (t) => {
+test('agree: one reviewer settles alone and it is said; a further one unsettles only what they contradict', async (t) => {
   const s = sandbox(t);
   await s.start();
   await s.judge(1, 'ab', { [A]: 'include', [B]: 'include', [C]: ['exclude', 'no'] });
@@ -252,12 +252,14 @@ test('agree: one reviewer settles alone and it is said; a second then opens what
   assert.match(one.kappa, /two reviewers, not 1/);
   await s.judge(1, 'cd', { [A]: 'include' });
   const two = await s.agree(1);
-  assert.deepEqual([two.judgedByFewer.ids, s.records()[B].agreed, s.records()[C].status], [[B, C, D], undefined, 'candidate']);
+  assert.deepEqual([two.judgedByFewer.ids, s.records()[B].agreed[1].by, s.records()[C].status, s.records()[A].agreed[1].by], [[D], 'AB', 'excluded', 'AB + CD']);
   assert.match(two.kappa.value, /not calculable/);
   await s.judge(1, 'ef', { [A]: 'include' });
   const three = await s.agree(1);
   assert.deepEqual(three.reviewers, { AB: 3, CD: 1, EF: 1 });
   assert.match(three.kappa, /not 3/);
+  const against = await s.judge(1, 'ef', { [B]: 'exclude' });
+  assert.deepEqual([against.reopened, s.records()[B].status, s.records()[B].agreed, s.records()[C].status], [[B], 'candidate', undefined, 'excluded']);
 });
 
 test('pass 2: only what goes on, include or exclude, and the lists follow the agreed verdicts', async (t) => {
@@ -321,8 +323,13 @@ test('no AI command writes a human or agreed verdict, and neither AI sees the ot
   assert.ok((await hidden()).includes('GEMINI-REASON'));
   assert.ok(!(await s.research('list', 'a', '--paper', B)).out.includes('single arm')); // Claude has none for B yet
   assert.ok(!readFileSync(join(s.root, 'agy.log'), 'utf8').includes('CLAUDE-REASON'));
+  assert.match((await s.sheet(1, 'ab', '--with-ai')).err, /3 record\(s\) have no suggestion by Claude.*, 0 none by Gemini/);
+  assert.equal((await claude(1, [B, C, D].map((id) => ({ id, verdict: 'include', reason: 'r' })))).code, 0);
   const made = (await s.sheet(1, 'ab', '--with-ai')).json.sheet;
-  assert.deepEqual(s.rowsOf(made)[1].slice(5), ['', '', 'exclude', 'CLAUDE-REASON', 'include', 'GEMINI-REASON']);
+  assert.deepEqual(s.rowsOf(made)[0].slice(7), ['claude', 'claude reason', 'gemini', 'gemini reason', 'sheet']);
+  assert.deepEqual(s.rowsOf(made)[1].slice(5), ['', '', 'exclude', 'CLAUDE-REASON', 'include', 'GEMINI-REASON', 'a pass 1 AB']);
+  const late = await claude(1, [{ id: A, verdict: 'include', reason: 'changed my mind' }]);
+  assert.match(late.err, /nothing saved: MED-101: Claude's suggestion is saved and Gemini's exists/);
   // Collected as it is, the AI columns decide nothing.
   const r = await s.collect(1, 'ab', made);
   assert.deepEqual([r.json.added, r.json.empty], [0, 4], r.err);
@@ -385,7 +392,7 @@ test('dedupe after screening: both people\'s answers move, a conflict opens the 
 
   await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);
   // The dup's row in an old sheet, which would undo nothing but disagrees: refused, both ids named.
-  const stale = await s.collect(1, 'ab', s.file('old.csv', `id,decision,reason\n${E},exclude,abstract only\n`));
+  const stale = await s.collect(1, 'ab', s.file('old.csv', `id,decision,reason,sheet\n${E},exclude,abstract only,a pass 1 AB\n`));
   assert.match(stale.err, new RegExp(`${E} is now a duplicate of ${K}`));
   // Judged again: the record is closed, and neither another dedupe nor a new search opens it.
   const again = await s.sheet(1, 'ab', '--new');
@@ -414,8 +421,9 @@ test('dedupe: opposed agreed verdicts open the record; a dup\'s row fills only w
   const filled = await s.collect(1, 'cd', s.filled(sheet, { [E]: 'include' }));
   assert.deepEqual([filled.json.added, filled.json.appliedToKept], [1, [`${E} -> ${K}`]], filled.err);
   assert.equal(s.records()[K].human[1].CD.verdict, 'include');
-  assert.equal(s.records()[E].human[1].CD, undefined);
-  const both = await s.collect(1, 'cd', s.file('two.csv', `id,decision,reason\n${K},include,\n${E},exclude,r\n`));
+  assert.equal(s.records()[E].human[1].CD.verdict, 'include');
+  assert.equal(s.records()[K].own.human?.[1]?.CD, undefined);
+  const both = await s.collect(1, 'cd', s.file('two.csv', `id,decision,reason,sheet\n${K},include,,a pass 1 CD\n${E},exclude,r,a pass 1 CD\n`));
   assert.match(both.err, new RegExp(`${E} is now a duplicate of ${K}`));
 });
 
@@ -469,4 +477,216 @@ test('dedupe: a settlement made after a merge holds, also where one reviewer\'s 
   const asked = await s.agree(1);
   const settled = await s.agree(1, s.filled(asked.sheet, { [K]: { decision: 'include', by: 'cd ef' } }));
   assert.deepEqual([settled.settledFromFile, s.records()[K].agreed?.[1].verdict], [1, 'include']);
+});
+
+test('a sheet is read only as what it was written for; withdraw takes a reviewer\'s pass back', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  const ab = s.filled((await s.sheet(1, 'ab')).json.sheet, { [A]: 'include', [B]: 'include', [C]: ['exclude', 'no'] });
+  assert.equal((await s.collect(1, 'ab', ab)).code, 0);
+  await s.start([]);
+  const before = s.raw();
+  for (const [pass, who] of [[1, 'cd'], [2, 'ab']]) {
+    assert.match((await s.collect(pass, who, ab)).err, /nothing saved.*row 2: the "sheet" column says "a pass 1 AB", not "a pass \d \w\w"/);
+  }
+  const emptied = s.filled(ab, { [B]: { sheet: '' } });
+  assert.match((await s.collect(1, 'ab', emptied)).err, /row 3: the "sheet" column says ""/);
+  assert.match((await s.collect(1, 'ab', s.file('n.csv', 'id,decision,reason\n'))).err, /no column "sheet"/);
+  assert.equal(s.raw(), before);
+  await s.judge(1, 'cd', { [A]: 'exclude', [B]: 'include', [C]: 'exclude' });
+  const asked = await s.agree(1);
+  const settled = s.filled(asked.sheet, { [A]: { decision: 'include', by: 'ef' } });
+  const wrong = await s.systematic('agree', 'a', '--pass', '2', '--file', settled);
+  assert.match(wrong.err, /"sheet" column says "a pass 1 disagreements", not "a pass 2 disagreements"/);
+  await s.agree(1, settled);
+  const full = s.raw();
+  const withdraw = (who, ...more) => s.systematic('withdraw', 'a', '--pass', '1', '--reviewer', who, ...more);
+  const dry = await withdraw('cd');
+  assert.deepEqual([dry.json.wouldRemove, dry.json.wouldReopen.ids], [3, [A, B, C]], dry.err);
+  assert.equal(s.raw(), full);
+  const done = await withdraw('cd', '--yes');
+  assert.deepEqual([done.json.removed, done.json.reopened.count], [3, 3], done.err);
+  const records = s.records();
+  assert.deepEqual([A, B, C].map((id) => [Object.keys(records[id].human[1]), records[id].agreed, records[id].status]), Array(3).fill([['AB'], undefined, 'candidate']));
+  assert.equal((await withdraw('cd')).json.wouldRemove, 0);
+  assert.deepEqual((await s.agree(1)).agreed, { include: 2, maybe: 0, exclude: 1 });
+});
+
+test('an emptied reason or trial is kept and reported; a changed verdict does not take the old reason along', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.judge(1, 'ab', { [A]: ['exclude', 'wrong population'], [B]: 'include' });
+  const emptied = await s.judge(1, 'ab', { [A]: { reason: '' } });
+  assert.deepEqual([emptied.changed, emptied.keptFromBefore, s.records()[A].human[1].AB.reason], [0, [A], 'wrong population']);
+  const changed = await s.judge(1, 'ab', { [A]: { decision: 'include', reason: '' } });
+  assert.deepEqual([changed.changed, changed.keptFromBefore, s.records()[A].human[1].AB.reason], [1, [], '']);
+  await s.agree(1);
+  await s.judge(2, 'ab', { [A]: { decision: 'exclude', reason: 'no control', trial: 'DELIVER' } });
+  await s.agree(2);
+  const again = await s.judge(2, 'ab', { [A]: { reason: '', trial: '' } });
+  assert.deepEqual([again.unchanged, again.keptFromBefore], [1, [A]]);
+  const entry = s.records()[A].human[2].AB;
+  assert.deepEqual([entry.reason, entry.trial], ['no control', 'DELIVER']);
+});
+
+test('--keep-both gives each record the row that was about it, filled alike or not', async (t) => {
+  for (const kept of ['', 'exclude']) {
+    const { s, K, E } = await twins(t);
+    const sheet = (await s.sheet(1, 'ab')).json.sheet;
+    await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);
+    const filled = s.filled(sheet, { [K]: kept && [kept, 'judged on 900'], [E]: ['exclude', 'judged on the Embase abstract'] });
+    const r = await s.collect(1, 'ab', filled);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(s.records()[K].human[1].AB.verdict, 'exclude');
+    await s.agree(1);
+    await s.systematic('dedupe', 'a', '--keep-both', `${K},${E}`);
+    const records = s.records();
+    assert.equal(records[E].human[1].AB.reason, 'judged on the Embase abstract');
+    assert.deepEqual([records[K].human?.[1].AB.reason, records[K].status], kept ? ['judged on 900', 'excluded'] : [undefined, 'candidate']);
+  }
+});
+
+test('merge, judge, --keep-both, judge, merge again: the newer opposite answer reopens', async (t) => {
+  const { s, K, E } = await twins(t);
+  await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);
+  await s.judge(1, 'ab', { [K]: 'include' });
+  await s.systematic('dedupe', 'a', '--keep-both', `${K},${E}`);
+  await s.judge(1, 'ab', { [E]: 'exclude' });
+  const r = await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);
+  assert.deepEqual(r.json.openAgain, [{ id: K, conflict: ['pass 1 AB'] }], r.err);
+  assert.match(r.json.openAgainWhy, /where only "agreed" is named, run agree/);
+  assert.equal(s.records()[K].human?.[1].AB, undefined);
+});
+
+test('random merge, judge, separate and merge again against a simple model', () => {
+  let seed = 12345;
+  const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const IDS = ['MED-1', 'MED-2', 'MED-3', 'MED-4'];
+  const WHO = ['AB', 'CD'];
+  const counts = { judged: 0, refused: 0, separated: 0, opposed: 0 };
+  const started = Date.now();
+  for (let run = 0; Date.now() - started < 3000 && run < 400; run++) {
+    const review = { topic: 'r', systematic: true, answers: [], records: Object.fromEntries(IDS.map((id, i) => [id, {
+      id, pmid: id.slice(4), title: `Report ${'abcd'[i].repeat(5)} number ${i}`, year: '2022', authors: `Name${i} A`, journal: '', doi: '', pmcid: '',
+      abstract: '', pubTypes: [], openAccess: false, retracted: false, trialIds: [], foundBy: [], sources: [], status: 'candidate', reason: '', group: '',
+    }])) };
+    const root = (id) => review.records[id].duplicateOf ?? id;
+    const said = {}; // "id who" -> the last verdict typed for that record
+    const over = new Set(); // "who x y": what was typed for x, on the merged record, was typed over y's
+    for (let step = 0; step < 14; step++) {
+      const x = IDS[random(4)]; const y = IDS[random(4)]; const who = WHO[random(2)];
+      const op = random(8);
+      const where = `run ${run}, step ${step}`;
+      if (op < 2 && root(x) !== root(y)) {
+        try { dedupe(review, { merge: `${x},${y}` }); } catch (error) { assert.match(error.message, /answered as different/, where); }
+      }
+      else if (op === 2 && x !== y) {
+        dedupe(review, { keepBoth: `${x},${y}` });
+        for (const key of [...over]) { const [, a, b] = key.split(' '); if (root(a) !== root(b)) over.delete(key); }
+        counts.separated++;
+      } else if (op === 3) {
+        try { agree(review, 1); } catch (error) { assert.match(error.message, /nobody has judged/, where); }
+      } else if (op > 3) {
+        const verdict = random(2) ? 'include' : 'exclude';
+        const kept = root(x);
+        const shown = review.records[kept].human?.[1]?.[who]?.verdict;
+        try {
+          collect(review, 1, who, [['id', 'decision', 'reason', 'sheet'], [x, verdict, '', `r pass 1 ${who}`]]);
+        } catch (error) { assert.match(error.message, /is now a duplicate/, where); counts.refused++; continue; }
+        counts.judged++;
+        if (x === kept && shown === verdict) continue; // unchanged: nothing is written
+        said[`${x} ${who}`] = verdict;
+        for (const other of IDS) { over.delete(`${who} ${other} ${x}`); if (x === kept && other !== x && root(other) === x) over.add(`${who} ${x} ${other}`); }
+      }
+      for (const id of IDS) {
+        const r = review.records[id];
+        const group = IDS.filter((other) => root(other) === root(id));
+        for (const w of WHO) {
+          // No decision lost, none on another record.
+          assert.equal((r.own ?? r).human?.[1]?.[w]?.verdict, said[`${id} ${w}`], `${where}: own ${id} ${w}`);
+          if (r.duplicateOf) continue;
+          const standing = new Set(group.filter((m) => said[`${m} ${w}`] && !group.some((o) => over.has(`${w} ${o} ${m}`))).map((m) => said[`${m} ${w}`]));
+          if (standing.size > 1) counts.opposed++;
+          assert.equal(r.human?.[1]?.[w]?.verdict, standing.size === 1 ? [...standing][0] : undefined, `${where}: pooled ${id} ${w}`);
+          assert.equal(!!r.conflict?.includes(`pass 1 ${w}`), standing.size > 1, `${where}: conflict ${id} ${w}`);
+        }
+      }
+    }
+  }
+  assert.ok(Object.values(counts).every((n) => n > 20), JSON.stringify(counts));
+});
+
+test('a disagreement sheet fed again after the answers changed, a row without a decision, "and" in "by"', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.judge(1, 'ab', { [A]: 'include', [B]: 'include' });
+  await s.judge(1, 'cd', { [A]: 'exclude', [B]: 'exclude' });
+  const first = (await s.agree(1)).sheet;
+  const settled = s.filled(first, { [A]: { decision: 'include', by: 'AB and CD' } });
+  await s.agree(1, settled);
+  assert.equal(s.records()[A].agreed[1].by, 'AB + CD');
+  const half = await s.systematic('agree', 'a', '--pass', '1', '--file', s.filled(first, { [B]: { reason: 'typed', by: 'ab' } }));
+  assert.match(half.err, /row 3: MED-102: has a reason, trial or "by" but no decision/);
+  await s.judge(1, 'ab', { [A]: 'exclude' });
+  await s.judge(1, 'cd', { [A]: 'include' });
+  const before = s.raw();
+  const old = await s.systematic('agree', 'a', '--pass', '1', '--file', settled);
+  assert.match(old.err, /nothing saved.*row 2: MED-101: the answers have changed since this sheet was written/);
+  assert.equal(s.raw(), before);
+});
+
+test('names of AI models and makers are not reviewers; --semicolon writes and reads', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  for (const who of ['GPT', 'gpt5', 'Opus', 'sonnet', 'HAIKU', 'ChatGPT', 'OpenAI', 'anthropic', 'llama', 'Mistral', 'copilot', 'deepseek']) assert.equal((await s.sheet(1, who)).code, 1, who);
+  const made = await s.sheet(1, 'ab', '--semicolon');
+  assert.match(made.json.sheet, /AB\.csv$/, made.err);
+  assert.ok(readFileSync(join(s.root, made.json.sheet), 'utf8').startsWith('\uFEFF"id";"title";'));
+  assert.equal(made.json.excel, undefined);
+  assert.equal((await s.collect(1, 'ab', s.filled(made.json.sheet, { [A]: 'include' }, (rows) => csv(rows, ';')))).json.added, 1);
+  assert.match((await s.sheet(1, 'ab')).json.excel, /--semicolon/);
+});
+
+test('Windows-1252 quotes and dashes are read as such', () => {
+  assert.equal(decoded(Buffer.from([0x93, 0x41, 0x94, 0x96, 0x97, 0x92, 0x80, 0xe9])).text, '\u201cA\u201d\u2013\u2014\u2019\u20ac\u00e9');
+});
+
+test('--with-ai shows Claude alone when Gemini cannot be used, and says so', async (t) => {
+  const s = sandbox(t);
+  await s.start([paper(101)]);
+  await s.systematic('suggest', 'a', '--pass', '1', '--by', 'claude', '--decisions', s.file('c.json', `[{"id":"${A}","verdict":"include","reason":"r"}]`));
+  assert.match((await s.sheet(1, 'ab', '--with-ai')).err, /0 record\(s\) have no suggestion by Claude.*, 1 none by Gemini/);
+  const without = (...args) => new Promise((done) => execFile(process.execPath, [here('../scripts/systematic.mjs'), ...args], {
+    cwd: s.root, encoding: 'utf8', env: { ...process.env, AGY_CMD: JSON.stringify([join(s.root, 'no-such-agy')]) },
+  }, (error, out, err) => done({ out, err })));
+  const r = await without('sheet', 'a', '--pass', '1', '--reviewer', 'ab', '--with-ai');
+  assert.match(r.out, /Gemini cannot be used.*only Claude's column/, r.err);
+  const made = JSON.parse(r.out).sheet;
+  assert.deepEqual(s.rowsOf(made)[0].slice(7), ['claude', 'claude reason', 'sheet']);
+});
+
+test('pass 2: the trial a person names is the group, differing names are a disagreement', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.judge(1, 'ab', { [A]: 'include', [B]: 'include', [C]: 'include', [D]: ['exclude', 'no'] });
+  await s.judge(1, 'cd', { [A]: 'include', [B]: 'include', [C]: 'include', [D]: 'exclude' });
+  await s.agree(1);
+  const made = (await s.sheet(2, 'ab')).json.sheet;
+  assert.deepEqual(s.rowsOf(made)[0].slice(5), ['decision', 'reason', 'trial', 'sheet']);
+  await s.judge(2, 'ab', { [A]: { decision: 'include', trial: 'DELIVER' }, [B]: { decision: 'include', trial: 'DELIVER' }, [C]: { decision: 'include', trial: 'nct 01234567' } });
+  await s.judge(2, 'cd', { [A]: { decision: 'include', trial: 'Emperor' }, [B]: 'include', [C]: { decision: 'include', trial: 'NCT01234567' } });
+  const r = await s.agree(2);
+  assert.deepEqual(r.disagreements.ids, [A], JSON.stringify(r));
+  assert.deepEqual([B, C].map((id) => [s.records()[id].group, s.records()[id].groupBy]), [['DELIVER', 'person'], ['NCT01234567', 'person']]);
+  assert.deepEqual(s.rowsOf(r.sheet)[0].slice(4), ['AB decision', 'AB reason', 'AB trial', 'CD decision', 'CD reason', 'CD trial', 'decision', 'reason', 'trial', 'by', 'sheet']);
+  const unsaid = await s.systematic('agree', 'a', '--pass', '2', '--file', s.filled(r.sheet, { [A]: { decision: 'include', by: 'ab' } }));
+  assert.match(unsaid.err, /different trials: say which/);
+  await s.agree(2, s.filled(r.sheet, { [A]: { decision: 'include', trial: 'DELIVER', by: 'ab' } }));
+  assert.equal(s.records()[A].group, 'DELIVER');
+  // The registry link leaves a person's group alone.
+  await s.systematic('dedupe', 'a');
+  assert.deepEqual([s.records()[A].group, s.records()[B].group], ['DELIVER', 'DELIVER']);
+  // Taken back with the agreement.
+  await s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'ab', '--yes');
+  assert.deepEqual([s.records()[A].group, s.records()[A].groupBy], ['', undefined]);
 });

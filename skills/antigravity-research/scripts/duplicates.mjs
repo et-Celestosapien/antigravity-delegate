@@ -375,41 +375,64 @@ export function settle(r) {
   const retracted = last && last.verdict !== 'exclude' && r.retracted;
   Object.assign(r, { status: !last ? 'candidate' : retracted || last.verdict === 'exclude' ? 'excluded' : 'included', reason: retracted ? 'retracted' : last?.reason ?? '' });
   if (last) r.decidedBy = last.by; else delete r.decidedBy;
+  // A trial a person named is the group, and the registry link leaves it alone.
+  if (second?.trial) { Object.assign(r, { group: second.trial, groupBy: 'person' }); delete r.linked; } else if (r.groupBy) { r.group = ''; delete r.groupBy; }
 }
 
-// The people's entries of a kept record and its duplicates. An answer given after a merge names the duplicates it has seen
-// (`merged`) and stands over theirs; where two others are opposed, the record is open again and `conflict` says for whom.
+// The pooled view of what people entered on a kept record and its duplicates; each entry stays on the record it was made on.
+// An answer given after a merge names the records it has seen (`merged`) and stands over theirs; where two that stand are
+// opposed, the record is open again and `conflict` says for whom.
 function poolDecisions(kept, dups) {
+  const members = [{ id: kept.id, ...kept.own }, ...dups];
+  const standing = (of) => {
+    const held = members.map((m) => [m.id, of(m)]).filter(([, e]) => e);
+    return held.filter(([id]) => !held.some(([, e]) => e.merged?.includes(id))).map(([, e]) => e);
+  };
   const human = {}; const agreed = {}; const conflict = [];
-  const covers = (entry, d) => entry?.merged?.includes(d.id);
   for (const pass of [1, 2]) {
-    const own = kept.own.human?.[pass] ?? {};
-    const all = { ...own };
-    const clashed = new Set();
-    for (const d of dups) {
-      for (const [who, entry] of Object.entries(d.human?.[pass] ?? {})) {
-        if (covers(own[who], d) || clashed.has(who)) continue;
-        if (!all[who]) all[who] = entry;
-        else if (side(all[who].verdict) !== side(entry.verdict)) { clashed.add(who); delete all[who]; }
-        else if (entry.verdict === 'maybe') all[who] = entry;
-      }
+    let clashed = false;
+    for (const who of new Set(members.flatMap((m) => Object.keys(m.human?.[pass] ?? {})))) {
+      const said = standing((m) => m.human?.[pass]?.[who]);
+      if (new Set(said.map((e) => side(e.verdict))).size > 1) { clashed = true; conflict.push(`pass ${pass} ${who}`); }
+      else (human[pass] ??= {})[who] = said.find((e) => e.verdict === 'maybe') ?? said[0];
     }
-    if (Object.keys(all).length) human[pass] = all;
-    for (const who of clashed) conflict.push(`pass ${pass} ${who}`);
-    const mine = kept.own.agreed?.[pass];
-    const others = dups.filter((d) => !covers(mine, d));
-    const said = [mine, ...others.map((d) => d.agreed?.[pass])].filter((v) => v?.verdict);
+    const held = standing((m) => m.agreed?.[pass]);
+    const said = held.filter((v) => v.verdict);
     const one = said.find((v) => v.verdict === 'maybe') ?? said[0];
     if (!one) continue;
+    const covered = new Set(members.flatMap((m) => m.agreed?.[pass]?.merged ?? []));
     // Another record's readers, with no agreed verdict of their own, may say otherwise.
-    const split = said.some((v) => side(v.verdict) !== side(one.verdict)) || [kept.own, ...others]
-      .some((r) => !r.agreed?.[pass]?.verdict && Object.values(r.human?.[pass] ?? {}).some((e) => side(e.verdict) !== side(one.verdict)));
+    const split = said.some((v) => side(v.verdict) !== side(one.verdict)) || members
+      .some((m) => !covered.has(m.id) && !m.agreed?.[pass]?.verdict && Object.values(m.human?.[pass] ?? {}).some((e) => side(e.verdict) !== side(one.verdict)));
     if (split) conflict.push(`pass ${pass} agreed`);
     // What was agreed after every merge stands over a reviewer whose two answers clash.
-    else if (!clashed.size || dups.every((d) => covers(mine, d))) agreed[pass] = one;
+    else if (!clashed || members.every((m) => covered.has(m.id) || m.agreed?.[pass] === one)) agreed[pass] = one;
   }
   for (const [key, value] of Object.entries({ human, agreed })) { if (Object.keys(value).length) kept[key] = value; else delete kept[key]; }
   if (conflict.length) kept.conflict = conflict;
+}
+
+// A record taken apart takes its answers along: no entry stands over a record outside its group.
+function unstamp(records) {
+  const rootOf = (id) => records[id]?.duplicateOf ?? id;
+  for (const r of Object.values(records)) {
+    const own = r.own ?? r;
+    const lost = (e) => {
+      if (!e?.merged) return false;
+      const had = e.merged.length;
+      e.merged = e.merged.filter((id) => rootOf(id) === rootOf(r.id));
+      return e.merged.length < had;
+    };
+    for (const pass of [1, 2]) {
+      Object.values(own.human?.[pass] ?? {}).forEach(lost);
+      const agreed = own.agreed?.[pass];
+      // What was derived from a record now gone is derived again by agree. What people settled by hand stays, and so does
+      // what this record's own answers carry.
+      const carried = () => agreed.by.split(' + ').every((who) => { const e = own.human?.[pass]?.[who]; return e && side(e.verdict) === side(agreed.verdict); });
+      if (lost(agreed) && agreed.verdict && !agreed.settled && !carried()) delete own.agreed[pass];
+    }
+    if (own.agreed && !Object.keys(own.agreed).length) delete own.agreed;
+  }
 }
 
 function restore(r) {
@@ -527,7 +550,9 @@ export function dedupe(review, { merge, keepBoth }) {
     if (moved.has(r.duplicateOf)) r.duplicateOf = moved.get(r.duplicateOf);
     copies.get(r.duplicateOf)?.push(r);
   }
+  unstamp(records);
   for (const [id, dups] of copies) repool(review, id, dups);
+  if (review.systematic) for (const r of Object.values(records)) settle(r);
   link(review);
   return { certain, uncertain, large };
 }

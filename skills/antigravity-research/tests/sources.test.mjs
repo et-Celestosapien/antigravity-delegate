@@ -271,9 +271,10 @@ test('no limit of 30 in a systematic review, and links for records with no paper
   pubmed = Array.from({ length: 31 }, (_, i) => `PMID- ${i + 1}\nTI  - T ${i + 1}`);
   await s.search('pubmed');
   await s.search('trials');
-  const rows = Object.keys(s.state().records).map((id) => `${id},include,\n`).join('');
+  const ids = Object.keys(s.state().records);
   for (const pass of ['1', '2']) {
-    for (const args of [['collect', 'a', '--reviewer', 'ab', '--file', s.file('d.csv', `id,decision,reason\n${rows}`)], ['agree', 'a']]) {
+    const rows = ids.map((id) => `${id},include,,a pass ${pass} AB\n`).join('');
+    for (const args of [['collect', 'a', '--reviewer', 'ab', '--file', s.file('d.csv', `id,decision,reason,sheet\n${rows}`)], ['agree', 'a']]) {
       const r = await s.systematic([...args, '--pass', pass]);
       assert.equal(r.code, 0, r.err);
     }
@@ -372,7 +373,7 @@ test('a record new after screening is a candidate', async (t) => {
   await s.start('--systematic');
   pubmed = ['PMID- 1\nTI  - One'];
   await s.search('pubmed');
-  await s.systematic(['collect', 'a', '--pass', '1', '--reviewer', 'ab', '--file', s.file('d.csv', 'id,decision,reason\nMED-1,include,\n')]);
+  await s.systematic(['collect', 'a', '--pass', '1', '--reviewer', 'ab', '--file', s.file('d.csv', 'id,decision,reason,sheet\nMED-1,include,,a pass 1 AB\n')]);
   await s.systematic(['agree', 'a', '--pass', '1']);
   pubmed = ['PMID- 1\nTI  - One', 'PMID- 2\nTI  - Two'];
   await s.search('pubmed');

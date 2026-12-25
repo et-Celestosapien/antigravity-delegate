@@ -14,7 +14,7 @@ const cell = (v) => {
   return `"${(/^[\t\r]|^\s*(?:[=+@＝＋－＠]|-(?!\d+(?:\.\d+)?$))/.test(s) ? `'${s}` : s).replaceAll('"', '""')}"`;
 };
 // The BOM makes Excel read UTF-8.
-export const toCsv = (rows) => `\uFEFF${rows.map((r) => `${r.map(cell).join(',')}\r\n`).join('')}`;
+export const toCsv = (rows, sep = ',') => `\uFEFF${rows.map((r) => `${r.map(cell).join(sep)}\r\n`).join('')}`;
 
 const TEXT = { full: 'full text', abstract: 'abstract only', pdf: 'supplied by user' };
 
