@@ -145,7 +145,8 @@ export function collect(review, pass, reviewer, rows) {
     if (id !== kept) {
       // The row was written before the merge: taken only where it cannot overwrite anything.
       const other = decisions.find((d) => d.kept === kept && d.id !== id && d.verdict && side(d.verdict) !== side(verdict));
-      if (other || (before ? side(before.verdict) !== side(verdict) : record.conflict?.includes(`pass ${pass} ${who}`))) {
+      const held = before ?? (record.agreed?.[pass]?.verdict ? record.agreed[pass] : null);
+      if (other || (held ? side(held.verdict) !== side(verdict) : record.conflict?.includes(`pass ${pass} ${who}`))) {
         problems.push(`row ${row}: ${id} is now a duplicate of ${kept}, which has another answer from ${who}: decide ${kept} only, and empty the row of ${id}`);
         continue;
       }

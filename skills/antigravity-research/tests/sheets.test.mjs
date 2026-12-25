@@ -446,3 +446,27 @@ test('5,000 records: sheet, collect and agree in seconds', async (t) => {
   assert.ok(Date.now() - started < 20_000, `${Date.now() - started} ms`);
   assert.ok(existsSync(join(s.root, made)));
 });
+
+test('dedupe: a dup\'s row never overturns what the kept record has agreed', async (t) => {
+  const { s, K, E } = await twins(t);
+  const sheet = (await s.sheet(1, 'cd')).json.sheet;
+  await s.judge(1, 'ab', { [K]: 'include', [A]: 'include' });
+  await s.agree(1);
+  await s.systematic('dedupe', 'a');
+  assert.equal(s.records()[K].agreed[1].verdict, 'include');
+  const before = s.raw();
+  const r = await s.collect(1, 'cd', s.filled(sheet, { [E]: 'exclude' }));
+  assert.match(r.err, new RegExp(`nothing saved.*${E} is now a duplicate of ${K}`));
+  assert.equal(s.raw(), before);
+});
+
+test('dedupe: a settlement made after a merge holds, also where one reviewer\'s two answers clashed', async (t) => {
+  const { s, K, E } = await twins(t);
+  await s.judge(1, 'ab', { [K]: 'include', [E]: 'exclude' });
+  await s.judge(1, 'cd', { [K]: 'include' });
+  await s.judge(1, 'ef', { [E]: 'exclude' });
+  await s.systematic('dedupe', 'a');
+  const asked = await s.agree(1);
+  const settled = await s.agree(1, s.filled(asked.sheet, { [K]: { decision: 'include', by: 'cd ef' } }));
+  assert.deepEqual([settled.settledFromFile, s.records()[K].agreed?.[1].verdict], [1, 'include']);
+});

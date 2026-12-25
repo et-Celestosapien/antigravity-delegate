@@ -405,7 +405,8 @@ function poolDecisions(kept, dups) {
     const split = said.some((v) => side(v.verdict) !== side(one.verdict)) || [kept.own, ...others]
       .some((r) => !r.agreed?.[pass]?.verdict && Object.values(r.human?.[pass] ?? {}).some((e) => side(e.verdict) !== side(one.verdict)));
     if (split) conflict.push(`pass ${pass} agreed`);
-    else if (!clashed.size) agreed[pass] = one;
+    // What was agreed after every merge stands over a reviewer whose two answers clash.
+    else if (!clashed.size || dups.every((d) => covers(mine, d))) agreed[pass] = one;
   }
   for (const [key, value] of Object.entries({ human, agreed })) { if (Object.keys(value).length) kept[key] = value; else delete kept[key]; }
   if (conflict.length) kept.conflict = conflict;
