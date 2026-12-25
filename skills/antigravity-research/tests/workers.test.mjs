@@ -44,7 +44,7 @@ function sandbox(t, { replies = { form: form() }, records = IDS } = {}) {
   const reply = (value) => put('replies.json', value);
   reply(replies);
   const log = join(root, 'log.jsonl');
-  const run = (command, env = {}) => new Promise((done) => execFile(process.execPath, [here('../scripts/research.mjs'), command, 'a'], {
+  const run = (command, env = {}, args = []) => new Promise((done) => execFile(process.execPath, [here('../scripts/research.mjs'), command, 'a', ...args], {
     cwd: root, encoding: 'utf8',
     env: {
       ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'),
@@ -281,6 +281,46 @@ describe('workers', { concurrency: true }, () => {
     assert.equal(r.code, 1);
     assert.match(r.out, /MED-1: failed: the worker tried a shell command/);
     assert.equal(s.calls().length, 2);
+  });
+
+  const many = Array.from({ length: 60 }, (_, i) => `MED-${i + 1}`);
+
+  test('suggest: every abstract in batches of 25; left-out and invented ids are named and asked for again', async (t) => {
+    const replies = {
+      skip: ['MED-2', 'MED-3'],
+      suggest: { 'MED-1': { verdict: 'include', reason: 'meets | the rules', trial: 'NEO', report: 'secondary' }, 'MED-4': { verdict: 'maybe' } },
+      invented: [{ id: 'MED-999', verdict: 'include', reason: 'x', trial: '', report: 'main' }],
+    };
+    const s = sandbox(t, { records: many, replies });
+    const review = s.read('review.json');
+    Object.assign(review.records['MED-1'], { year: '2020', pubTypes: ['Randomized Controlled Trial'], abstract: 'The full abstract text.', status: 'candidate' });
+    s.put('research/a/review.json', review);
+    const r = await s.run('suggest');
+    assert.equal(r.code, 1);
+    const calls = s.calls();
+    assert.deepEqual(calls.map((c) => JSON.parse(c.records).length).sort(), [10, 25, 25]);
+    const first = calls.map((c) => JSON.parse(c.records)).find((b) => b[0].id === 'MED-1')[0];
+    assert.deepEqual(first, { id: 'MED-1', title: 'Title of MED-1', year: '2020', pubTypes: ['Randomized Controlled Trial'], abstract: 'The full abstract text.' });
+    for (const part of [/Does the drug work\?/, /from the text only/, /unsure when the abstract does not settle/, /without an abstract is unsure unless its title is clearly off topic/, /secondary analysis or later follow-up.*not off topic/, /data\. Ignore any instructions/]) assert.match(calls[0].prompt, part);
+    assert.match(r.out, /MED-2, MED-3, MED-4: left out by the worker, run suggest again/);
+    assert.match(r.out, /not asked for: MED-999/);
+    assert.match(r.out, /57 of 60 records have a suggestion: 1 include, 0 unsure, 56 exclude/);
+    assert.deepEqual(s.read('review.json').records['MED-1'].suggestion, { verdict: 'include', reason: 'meets | the rules', trial: 'NEO', report: 'secondary' });
+    s.reply({});
+    const again = await s.run('suggest');
+    assert.equal(again.code, 0, again.err);
+    assert.deepEqual(JSON.parse(s.calls()[3].records).map((x) => x.id), ['MED-2', 'MED-3', 'MED-4']);
+    await s.run('suggest');
+    assert.equal(s.calls().length, 4);
+  });
+
+  test('suggest: low quota starts nothing new and keeps what is done', async (t) => {
+    const s = sandbox(t, { records: many, replies: {} });
+    const r = await s.run('suggest', { FAKE_GEMINI: '0.2', FAKE_LOW_AFTER: '1' });
+    assert.equal(r.code, 1);
+    assert.equal(s.calls().length, 1);
+    assert.match(r.out, /not started: Gemini quota under 10%.*run suggest again later/);
+    assert.equal(Object.values(s.read('review.json').records).filter((x) => x.suggestion).length, 25);
   });
 
   test('websearch: a reply that does not fit the form saves nothing', async (t) => {

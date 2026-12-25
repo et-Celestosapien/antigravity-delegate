@@ -145,13 +145,13 @@ describe('commands', { concurrency: true }, () => {
 
   test('excluded.csv, references.md and search-log.md', async (t) => {
     const s = sandbox(t, {
-      records: [record('MED-1', { preprint: true }), record('MED-2', { text: 'abstract' }), record('MED-3', { status: 'excluded', reason: 'wrong population' }),
+      records: [record('MED-1', { preprint: true }), record('MED-2', { text: 'abstract' }), record('MED-3', { status: 'excluded', reason: 'wrong population', decidedBy: 'suggestion' }),
         record('MED-4', { status: 'candidate', retracted: true }), record('MED-5', { status: 'candidate' }), record('MED-6', { text: 'pdf' })],
       unmatched: [{ title: 'A ghost study', doi: '10.9/x', pmid: '', reason: 'no database record' }],
       searches: [{ query: 'a | b', date: '2026-12-25', hits: 57, taken: 5 }, { query: 'websearch: one | two', date: '2026-12-26', hits: 3, taken: 1 }, { query: 'references and citations of MED-1, title has: x', date: '2026-12-26', hits: 9, taken: 2 }],
     });
     assert.equal((await s.run('tables')).code, 0);
-    assert.deepEqual(s.csv('excluded.csv').map((r) => [r.title, r.reason]), [['Trial C', 'wrong population'], ['Trial D', 'retracted'], ['A ghost study', 'no database record']]);
+    assert.deepEqual(s.csv('excluded.csv').map((r) => [r.title, r.reason, r['decided by']]), [['Trial C', 'wrong population', 'suggestion'], ['Trial D', 'retracted', ''], ['A ghost study', 'no database record', '']]);
     const refs = s.read('references.md');
     assert.match(refs, /^\[1\] Müller A, Li B\. Trial A\. J Test\. 2021\. https:\/\/doi\.org\/10\.1\/med-1 PMID: 1 \(preprint\)$/m);
     assert.match(refs, /^\[2\] .*\(abstract only\)$/m);

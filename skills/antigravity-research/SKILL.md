@@ -12,7 +12,7 @@ On Windows run these commands with the Bash tool and single-quote `--query`: Win
 ## Before you start
 - **What this is.** A quick evidence review. If the user wants a full systematic review for publication, say that this version makes a quick evidence review only, and ask whether that helps. Never call the result systematic.
 - **Not clinical advice.** A question about one patient is not for this skill. A general question behind it can be reviewed.
-- **Confidentiality.** Search terms go to Europe PMC and Google; the question, the paper text and the summary's sentences go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
+- **Confidentiality.** Search terms go to Europe PMC and Google; the question, every record's abstract, the paper text and the summary's sentences go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
 
 ## When the user sees the quota
 The user cannot see command output, and a table left in it does not exist for them. Copy the whole table, its `Before` heading unchanged, into your own reply text:
@@ -50,18 +50,27 @@ Then, in this order:
 A paper no database confirms is not cited. Tell the user about important ones.
 
 ## 3. Screen
-`research list <topic>` shows one line per record (trials first), its flags, and possible same trials. Decide from the title only for papers clearly off topic; read the abstract (`research list <topic> --paper <id>`) for every randomised trial and any paper in doubt. Look at each flag:
+Two readers screen: Gemini first, then you. When the searches are done, run this in the background (25 records a worker; rerunning continues, and reads only records added since):
+```
+research suggest <topic>
+```
+Then read `research list <topic>` whole. Each line shows Gemini's `in`, `?` or `out` with its reason and trial, suggested `in` first, plus flags and possible same trials.
+- Decide every `in` and `?` paper yourself: read its abstract (`research list <topic> --paper <id>`).
+- Look through the `out` list for mistakes, such as a relevant trial or its secondary report; read the abstract of any in doubt. Gemini can be wrong.
+
+Look at each flag:
 - `asked for: ...` (a title note): the identifier led to a paper with a slightly different title. Make sure it is the paper meant, not a protocol, erratum or secondary report.
 - `preprint`: not peer reviewed; say so wherever you use it.
 - `image tables: N` (appears after `fetch`): those tables are not in the text. A result that may be in them is missing, not absent from the study.
 - Same trial: give all its reports one `group` (registration number or trial name), so patients are not counted twice. `same trial` only sees registration numbers printed in a title or abstract, so also match by trial name and authors. Prefer the main report; keep later follow-up in the same group.
 
-Decide every record against the include and exclude rules, at most 30 included; a reason names the rule broken. Deal with what the reply lists as `open`.
+At most 30 included; a reason names the rule broken. Write decisions only for the `in` and `?` papers and for the `out` papers you overrule, then let `--rest` exclude the other `out` papers with Gemini's reasons:
 ```
-research screen <topic> --decisions <decisions.json>
+research screen <topic> --decisions <decisions.json> --rest
 [{ "id": "MED-1", "include": true, "reason": "randomised comparison", "group": "ESOPEC" },
  { "id": "MED-2", "include": false, "reason": "single arm" }]
 ```
+A randomised trial that Gemini did not suggest out needs a reason no other excluded paper has: say what rules out that trial. Deal with what the reply lists as `open`: `toDecide`, and `trialsNotCovered` (relevant trials with no included paper: search for the main report, or tell the user why there is none).
 
 ## 4. Approval (once)
 Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were excluded and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply any changes with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
@@ -115,7 +124,7 @@ Draft: verify before clinical use.
 ```
 - What the studies show: per trial group, design, patients, results with intervals and p-values, harms. Mark preprint and abstract-only evidence.
 - Disagreements: side by side, each with its source. Do not pool or average.
-- Limits: quick review, not systematic; Europe PMC and one web search only; screening by AI, one pass; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
+- Limits: quick review, not systematic; Europe PMC and one web search only; screening by two AI readers (Claude and Gemini), not by people; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
 - References: copy the entries from `references.md`, keeping their numbers.
 
 What a trial did and did not show:

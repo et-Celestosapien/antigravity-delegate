@@ -51,9 +51,9 @@ function evidence(papers) {
 }
 
 function excluded(review) {
-  return toCsv([['id', 'title', 'year', 'doi', 'pmid', 'reason'],
-    ...Object.values(review.records).filter(isExcluded).map((r) => [r.id, r.title, r.year, r.doi, r.pmid, r.retracted && !/retract/i.test(r.reason) ? ['retracted', r.reason].filter(Boolean).join('; ') : r.reason]),
-    ...review.unmatched.map((u) => ['', u.title, '', u.doi, u.pmid, u.reason])]);
+  return toCsv([['id', 'title', 'year', 'doi', 'pmid', 'reason', 'decided by'],
+    ...Object.values(review.records).filter(isExcluded).map((r) => [r.id, r.title, r.year, r.doi, r.pmid, r.retracted && !/retract/i.test(r.reason) ? ['retracted', r.reason].filter(Boolean).join('; ') : r.reason, r.decidedBy]),
+    ...review.unmatched.map((u) => ['', u.title, '', u.doi, u.pmid, u.reason, ''])]);
 }
 
 const sentence = (s) => `${String(s).replace(/[.\s]+$/, '')}.`;

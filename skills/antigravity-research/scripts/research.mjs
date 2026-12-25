@@ -12,14 +12,16 @@ import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
 import { buildTables, checkSummary, claims, included } from './tables.mjs';
 import { paperText, quoteFault } from './text.mjs';
-import { FORM, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, summary } from './workers.mjs';
+import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
 
 const HELP = `research start <topic> --question <file.json> [--anywhere]   from the project folder; a temporary one needs --anywhere
 research search <topic> --query <Europe PMC query> [--max 100]
 research cited <topic> --paper <id> --match <words>
-research list <topic> [--status candidate|included|excluded] [--page N]   one line per record, trials first
+research list <topic> [--status candidate|included|excluded] [--page N]   one line per record, suggested in first
 research list <topic> --paper <id>                   one record with its abstract
-research screen <topic> --decisions <file.json>     [{ "id", "include", "reason", "group"? }]; a reason names the rule broken
+research suggest <topic>                             Gemini reads every abstract as second screener
+research screen <topic> --decisions <file.json> [--rest]   [{ "id", "include", "reason", "group"? }]; a reason names the rule broken
+                                                     --rest also excludes every undecided record Gemini suggests out
 research fetch <topic>                               once every record has a decision
 research fetch <topic> --paper <id> --file <path.pdf|path.txt>
 research websearch <topic>
@@ -90,7 +92,7 @@ function add(review, records, foundBy) {
   for (const record of records) {
     const old = review.records[record.id];
     if (!old) added++;
-    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, ref: old.ref, titleNote: record.titleNote ?? old.titleNote } : record;
+    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, ref: old.ref, suggestion: old.suggestion, decidedBy: old.decidedBy, titleNote: record.titleNote ?? old.titleNote } : record;
     if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
     if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
     review.records[record.id] = next;
@@ -146,6 +148,12 @@ function typeOf({ pubTypes, title }) {
 const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
 const linkOf = (r) => (r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`);
 const row = (parts) => parts.filter(Boolean).join(' | ');
+// One table cell out of a worker's words.
+const clip = (s, max) => {
+  const line = s.replace(/\s+/g, ' ').replaceAll('|', '/').trim();
+  return line.length > max ? `${line.slice(0, max - 3)}...` : line;
+};
+const suggested = ({ suggestion: s }) => s && `${{ include: 'in', unsure: '?', exclude: 'out' }[s.verdict]}: ${clip(s.reason, 80)}${s.trial ? ` (${clip(s.trial, 40)})` : ''}`;
 const short = (title) => (title.length > 160 ? `${title.slice(0, 157)}...` : title);
 
 // Compact text: the whole list must be readable in one go.
@@ -154,20 +162,21 @@ function list(topic, o) {
   if (o.paper !== undefined) {
     const r = known(review, o.paper);
     return [row([r.id, r.year, typeOf(r), flags(r), r.group, r.status]), r.title, r.authors, r.journal,
-      r.pubTypes.join(', '), r.trialIds.join(', '), r.reason && `reason: ${r.reason}`, linkOf(r), '', r.abstract || 'no abstract'].filter((x) => x !== false && x !== undefined).join('\n');
+      r.pubTypes.join(', '), r.trialIds.join(', '), r.suggestion && `suggestion: ${r.suggestion.verdict}: ${r.suggestion.reason} (${[r.suggestion.trial, r.suggestion.report].filter(Boolean).join(', ')})`, r.reason && `reason: ${r.reason}`, linkOf(r), '', r.abstract || 'no abstract'].filter((x) => x !== false && x !== undefined).join('\n');
   }
   if (o.status !== undefined && !STATUSES.includes(o.status)) fail(`--status must be ${STATUSES.join(', ')}`);
   const records = Object.values(review.records);
   const trials = {};
   for (const r of records) for (const t of r.trialIds) (trials[t] ??= []).push(r.id);
   const rank = (r) => ({ RCT: 0, META: 1 })[typeOf(r)] ?? 2;
+  const opinion = (r) => SUGGESTED.indexOf(r.suggestion?.verdict ?? 'unsure');
   const counts = `${records.length} records: ${STATUSES.map((s) => `${records.filter((r) => r.status === s).length} ${s}`).join(', ')}`;
   const lines = [
     // Possibly the same patients: Claude judges, nothing is merged here. First, so they are not lost at the end.
     ...Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trial, ids]) => `same trial ${trial}: ${ids.join(', ')}`),
     ...records.filter((r) => !o.status || r.status === o.status)
-      .sort((a, b) => rank(a) - rank(b) || String(b.year).localeCompare(String(a.year)))
-      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, short(r.title)])),
+      .sort((a, b) => opinion(a) - opinion(b) || rank(a) - rank(b) || String(b.year).localeCompare(String(a.year)))
+      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, suggested(r), short(r.title)])),
   ];
   const pages = [[]];
   let size = 0;
@@ -211,6 +220,48 @@ function stillOpen(review) {
   };
 }
 
+const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The words of a reason once its own paper's title, ids and all numbers are gone: what two papers can really share.
+function ruleOf(record, reason) {
+  const ids = [record.id, record.pmid, record.pmcid, record.doi, ...record.trialIds].filter(Boolean).map(literal);
+  const bare = String(reason ?? '').replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${ids.join('|')})(?![\\p{L}\\p{N}])`, 'giu'), ' ');
+  return ownWords(bare, record.title).filter((w) => !/^(\p{N}+|pmid|doi)$/u.test(w)).join('');
+}
+
+// A randomised trial leaves only when both readers say so, or for a reason that is its own.
+function disputes(review, topic) {
+  const excluded = Object.values(review.records).filter((r) => r.status === 'excluded' && !r.retracted);
+  const trials = excluded.filter((r) => r.decidedBy !== 'suggestion' && typeOf(r) === 'RCT');
+  const tally = {};
+  for (const r of excluded) { const rule = ruleOf(r, r.reason); tally[rule] = (tally[rule] ?? 0) + 1; }
+  const unread = trials.filter((r) => !r.suggestion).map((r) => r.id);
+  const split = trials.filter((r) => r.suggestion && r.suggestion.verdict !== 'exclude' && tally[ruleOf(r, r.reason)] > 1);
+  const more = (list) => (list.length > 10 ? '; ...' : '');
+  return [
+    unread.length && `${unread.length} randomised trial(s) have no suggestion yet (${unread.slice(0, 10).join(', ')}${more(unread)}): run suggest ${topic} first`,
+    split.length && `${split.length} randomised trial(s) Gemini does not exclude share their reason with another excluded paper: ${split.slice(0, 10).map((r) => `${r.id} ${short(r.title)} (Gemini: ${r.suggestion.verdict}: ${clip(r.suggestion.reason, 80)})`).join('; ')}${more(split)}. Read the abstract (list ${topic} --paper <id>), then include it or give it a reason of its own that names the rule it breaks`,
+  ].filter(Boolean);
+}
+
+// Trials Gemini saw as relevant that no included paper stands for, by group, registration number or title.
+function notCovered(review) {
+  const records = Object.values(review.records);
+  const spaced = (s) => ` ${words(s).join(' ')} `;
+  const plain = (s) => words(s).join('');
+  const included = records.filter((r) => r.status === 'included');
+  const names = new Set(included.flatMap((r) => [r.group, r.suggestion?.trial, ...r.trialIds]).map(plain));
+  const titles = included.map((r) => spaced(r.title));
+  const missing = new Map();
+  for (const { id, suggestion: s } of records) {
+    if (!s?.trial || (s.verdict === 'exclude' && s.report !== 'main')) continue;
+    const key = plain(s.trial);
+    if (!key || names.has(key) || titles.some((t) => t.includes(spaced(s.trial)))) continue;
+    if (!missing.has(key)) missing.set(key, { trial: s.trial, ids: [] });
+    missing.get(key).ids.push(id);
+  }
+  return [...missing.values()].map(({ trial, ids }) => `${trial}: ${ids.join(', ')}`);
+}
+
 function screen(topic, o) {
   const review = load(topic);
   if (!o.decisions) fail('--decisions <file> is required');
@@ -223,20 +274,28 @@ function screen(topic, o) {
     else if (typeof include !== 'boolean') problems.push(`${id}: include must be true or false`);
     else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
     else if (!include && (!ownWords(reason, record.title).length || VAGUE.test(reason))) vague.push(id);
-    else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group });
+    else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group, decidedBy: 'claude' });
   }
   if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
   const count = Object.values(review.records).filter((r) => r.status === 'included').length;
   if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
-  // One reason for a pile of papers means they were not read: a randomised trial cannot go that way.
-  const excluded = Object.values(review.records).filter((r) => r.status === 'excluded' && !r.retracted);
-  for (const group of Object.values(Object.groupBy(excluded, (r) => ownWords(r.reason, r.title).join('')))) {
-    const rcts = group.filter((r) => typeOf(r) === 'RCT');
-    if (group.length > 5 && rcts.length) problems.push(`${rcts.length} randomised trial(s) share the reason "${ownWords(group[0].reason, group[0].title).join(' ')}" among ${group.length} excluded papers: ${rcts.slice(0, 10).map((r) => `${r.id} ${r.title}`).join('; ')}${rcts.length > 10 ? '; ...' : ''}. Read the abstract (list ${topic} --paper <id>) and give each a reason of its own that names the rule it breaks`);
+  let bySuggestion = 0;
+  if (o.rest) {
+    for (const r of Object.values(review.records)) {
+      if (r.status !== 'candidate' || r.suggestion?.verdict !== 'exclude') continue;
+      Object.assign(r, { status: 'excluded', reason: r.suggestion.reason, decidedBy: 'suggestion' });
+      bySuggestion++;
+    }
   }
+  problems.push(...disputes(review, topic));
   if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
   save(review);
-  return { decided: decisions.length, included: count, open: stillOpen(review) };
+  const toDecide = Object.values(review.records).filter((r) => r.status === 'candidate').map((r) => r.id);
+  const trials = notCovered(review);
+  return {
+    decided: decisions.length, ...(o.rest ? { excludedBySuggestion: bySuggestion } : {}), included: count,
+    open: { ...stillOpen(review), ...(o.rest && toDecide.length ? { toDecide } : {}), ...(trials.length ? { trialsNotCovered: trials } : {}) },
+  };
 }
 
 // The readable body of a full-text reply, or null when it has none (front matter only, or not an article at all).
@@ -364,15 +423,17 @@ function readForm(topic, id, redo = false) {
 
 const oneLine = (error) => error.message.replace(/\s*\n\s*/g, ' ');
 
-function report(lines, failed, what) {
+function report(lines, failed, what, unit = 'paper(s)') {
   if (failed.length) {
-    console.error(`research: ${failed.length} paper(s) ${what}, ${failed[0]}`);
+    console.error(`research: ${failed.length} ${unit} ${what}, ${failed[0]}`);
     process.exitCode = 1;
   }
   return [...lines, ...failed].join('\n') || 'no papers';
 }
 
-// Up to three workers over the queue, each job one paper; nothing new starts when the Gemini quota is low.
+const nameOf = (job) => job.record?.id ?? job.records.map((r) => r.id).join(', ');
+
+// Up to three workers over the queue, each job one paper or one batch of records; nothing new starts when the Gemini quota is low.
 async function lanes(queue, command, failed, work) {
   let stopped = null;
   const model = queue.length ? await workerModel() : null;
@@ -382,11 +443,34 @@ async function lanes(queue, command, failed, work) {
       stopped = lowGemini(quota);
       if (stopped || number >= workerCap(quota)) return;
       const job = queue.shift();
-      try { await work(job, model); } catch (error) { failed.push(`${job.record.id}: failed: ${oneLine(error)}`); }
+      try { await work(job, model); } catch (error) { failed.push(`${nameOf(job)}: failed: ${oneLine(error)}`); }
     }
   };
   await Promise.all([0, 1, 2].map(lane));
-  if (queue.length) failed.push(`${queue.map((j) => j.record.id).join(', ')}: not started: ${stopped}; run ${command} again later`);
+  if (queue.length) failed.push(`${queue.map(nameOf).join(', ')}: not started: ${stopped}; run ${command} again later`);
+}
+
+const BATCH = 25;
+
+async function suggest(topic) {
+  const before = load(topic);
+  const todo = Object.values(before.records).filter((r) => !r.suggestion);
+  const queue = Array.from({ length: Math.ceil(todo.length / BATCH) }, (_, i) => ({ records: todo.slice(i * BATCH, (i + 1) * BATCH) }));
+  const notes = []; const failed = [];
+  await lanes(queue, 'suggest', failed, async ({ records }, model) => {
+    const { found, invented } = await suggestRecords({ question: before.question, records, model });
+    // Read again: the review may have changed while the worker ran.
+    const review = load(topic);
+    for (const [id, suggestion] of found) if (review.records[id]) review.records[id].suggestion = suggestion;
+    save(review);
+    const left = records.filter((r) => !found.has(r.id)).map((r) => r.id);
+    if (left.length) failed.push(`${left.join(', ')}: left out by the worker, run suggest again`);
+    if (invented.length) notes.push(`ignored ids that were not asked for: ${invented.join(', ')}`);
+  });
+  const all = Object.values(load(topic).records);
+  const given = all.filter((r) => r.suggestion);
+  const tally = SUGGESTED.map((v) => `${given.filter((r) => r.suggestion.verdict === v).length} ${v}`).join(', ');
+  return report([...notes, `${given.length} of ${all.length} records have a suggestion: ${tally}`], failed.sort(), 'not suggested', 'group(s) of records');
 }
 
 async function extract(topic) {
@@ -554,11 +638,11 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   try {
     const { positionals: [command, topic], values } = parseArgs({
       allowPositionals: true,
-      options: { question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, anywhere: { type: 'boolean' } },
+      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, anywhere: { type: 'boolean' } },
     });
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
-      list: () => list(topic, values), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
+      list: () => list(topic, values), suggest: () => suggest(topic), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
       websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic), audit: () => audit(topic),
       tables: () => tables(topic), finish: () => finish(topic),
     };

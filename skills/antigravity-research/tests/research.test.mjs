@@ -59,10 +59,13 @@ function sandbox(t) {
   const state = () => JSON.parse(readFileSync(join(root, 'research', 'a', 'review.json'), 'utf8'));
   const start = () => run(['start', 'a', '--anywhere', '--question', file('q.json', { population: 'adults' })]); // the sandbox is a temporary folder
   const screen = (decisions) => run(['screen', 'a', '--decisions', file('d.json', decisions)]);
-  // Includes these and excludes every other record, as fetch wants a decision on all of them.
-  const decide = (...ids) => screen(Object.keys(state().records).map((id) => (ids.includes(id) ? { id, include: true } : { id, include: false, reason: `other population: ${id}` })));
   const edit = (change) => { const s = state(); change(s); writeFileSync(join(root, 'research', 'a', 'review.json'), JSON.stringify(s)); };
-  return { root, run, file, state, start, screen, decide, edit };
+  // What `suggest` would have saved; records not named here are suggested out.
+  const suggest = (given = {}) => edit((s) => { for (const r of Object.values(s.records)) r.suggestion = { verdict: 'exclude', reason: 'single arm', trial: '', report: 'primary', ...given[r.id] }; });
+  // Includes these and excludes every other record, as fetch wants a decision on all of them.
+  const decide = (...ids) => { suggest(); return screen(Object.keys(state().records).map((id) => (ids.includes(id) ? { id, include: true } : { id, include: false, reason: `other population: ${id}` }))); };
+  const rest = (decisions) => run(['screen', 'a', '--decisions', file('d.json', decisions), '--rest']);
+  return { root, run, file, state, start, screen, suggest, rest, decide, edit };
 }
 
 async function filled(t) {
@@ -211,45 +214,80 @@ test('list: pages that fit, no record split, titles shortened', async (t) => {
   for (const bad of ['0', `${total + 1}`, 'x']) assert.equal((await s.run(['list', 'a', '--page', bad])).code, 1, bad);
 });
 
-test('screen: a shared reason cannot exclude a randomised trial', async (t) => {
+// Twelve randomised trials, MED-0 to MED-11.
+async function trials(t) {
   const s = await filled(t);
   s.edit((state) => {
-    for (let i = 0; i < 12; i++) state.records[`MED-${i}`] = { ...state.records[BARE], id: `MED-${i}`, title: `Trial ${i} title`, pubTypes: ['Randomized Controlled Trial'] };
+    for (let i = 0; i < 12; i++) state.records[`MED-${i}`] = { ...state.records[BARE], id: `MED-${i}`, pmid: `99${i}`, title: `Three-arm phase III trial comparing regimen ${i} with surgery alone`, trialIds: [`NCT0000000${i}`], pubTypes: ['Randomized Controlled Trial'] };
     state.records[BARE].pubTypes = [];
   });
-  const out = (id, reason = 'single arm') => ({ id, include: false, reason });
-  // Five may share a reason; a sixth paper, in a later file and spelled differently, may not.
-  assert.equal((await s.screen([0, 1, 2, 3, 4].map((i) => out(`MED-${i}`)))).code, 0);
-  const sixth = await s.screen([out(BARE, ' Single  ARM')]);
-  assert.equal(sixth.code, 1);
-  assert.match(sixth.err, /nothing saved: 5 randomised trial\(s\).* 6 .*MED-0 Trial 0 title.*read the abstract.*reason of its own.*rule it breaks/i);
+  return s;
+}
+const no = (id, reason = 'single arm') => ({ id, include: false, reason });
+const all = Array.from({ length: 12 }, (_, i) => `MED-${i}`);
+
+test('screen: no randomised trial is excluded before the second reader', async (t) => {
+  const s = await trials(t);
+  const r = await s.screen([no('MED-0'), no(BARE)]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /nothing saved: 1 randomised trial\(s\) have no suggestion yet \(MED-0\): run suggest a first/);
   assert.equal(s.state().records[BARE].status, 'candidate');
-  const many = await s.screen(Array.from({ length: 12 }, (_, i) => out(`MED-${i}`)));
-  assert.match(many.err, /12 randomised.*MED-9 /);
-  assert.doesNotMatch(many.err, /MED-10/);
-  // Papers that are not trials may share one.
-  const others = [OPEN, PAYWALLED, SECOND, RETRACTED, PREPRINT, BARE];
-  s.edit((state) => { for (const id of others) Object.assign(state.records[id], { pubTypes: [], title: id }); });
-  const ok = await s.screen(others.map((id) => out(id, 'no surgery')));
-  assert.equal(ok.code, 0, ok.err);
+  assert.equal((await s.screen([no(BARE)])).code, 0); // not a trial
 });
 
-test('screen: a title pasted onto a reason does not make it another one', async (t) => {
-  const s = await filled(t);
-  const title = (i) => `Three-arm phase III trial comparing regimen ${i} with surgery alone`;
-  s.edit((state) => {
-    for (let i = 0; i < 6; i++) state.records[`MED-${i}`] = { ...state.records[BARE], id: `MED-${i}`, title: title(i), pubTypes: ['Randomized Controlled Trial'] };
-  });
-  const pasted = [title(0), title(1).toUpperCase(), `${title(2).slice(0, -4)}...`, 'three arm, phase III trial...', `"${title(4)}."`, title(5)];
-  const r = await s.screen(pasted.map((text, i) => ({ id: `MED-${i}`, include: false, reason: `not the comparison asked: ${text}` })));
-  assert.equal(r.code, 1);
-  assert.match(r.err, /6 randomised trial\(s\) share the reason "not the comparison asked" among 6/);
-  for (const reason of [title(0), 'Three-arm phase III trial: ']) {
-    const only = await s.screen([{ id: 'MED-0', include: false, reason }]);
-    assert.equal(only.code, 1, reason);
-    assert.match(only.err, /names no rule/);
+test('screen: where both readers say exclude, any number may share a reason', async (t) => {
+  const s = await trials(t);
+  s.suggest();
+  const r = await s.screen(all.map((id) => no(id, 'secondary analysis of DELIVER')));
+  assert.equal(r.code, 0, r.err);
+  assert.equal(s.state().records['MED-11'].decidedBy, 'claude');
+});
+
+test('screen: where the readers disagree, a trial needs a reason of its own', async (t) => {
+  const s = await trials(t);
+  s.suggest({ 'MED-0': { verdict: 'include', reason: 'compares the two' }, 'MED-1': { verdict: 'unsure', reason: 'arms unclear' } });
+  assert.equal((await s.screen([no('MED-2')])).code, 0);
+  const title = s.state().records['MED-0'].title;
+  // A title, an id or a number does not make a reason another one.
+  for (const [a, b] of [['single arm', ' Single  ARM'], [`single arm: ${title}`, 'single arm (MED-1, PMID 991)'], ['single arm NCT00000000', 'single arm, 2019']]) {
+    const r = await s.screen([no('MED-0', a), no('MED-1', b)]);
+    assert.equal(r.code, 1, b);
+    assert.match(r.err, /nothing saved: 2 randomised trial\(s\).*MED-0 Three-arm.*\(Gemini: include: compares the two\).*MED-1 .*\(Gemini: unsure: arms unclear\).*reason of its own/);
   }
   assert.equal(s.state().records['MED-0'].status, 'candidate');
+  const ok = await s.screen([no('MED-0', 'no perioperative chemotherapy arm'), no('MED-1', 'no surgery')]);
+  assert.equal(ok.code, 0, ok.err);
+  // A later paper may not take a disputed trial's reason either.
+  assert.match((await s.screen([no('MED-3', 'no surgery')])).err, /1 randomised trial\(s\).*MED-1 /);
+});
+
+test('screen --rest: excludes what Gemini suggests out, names what still needs a decision', async (t) => {
+  const s = await trials(t);
+  s.suggest({ 'MED-0': { verdict: 'include', trial: 'DELIVER', report: 'main' }, 'MED-1': { verdict: 'unsure', trial: 'TOPGEAR' }, 'MED-2': { trial: 'PRESERVE', report: 'main' }, 'MED-3': { trial: 'ESOPEC' }, 'MED-4': { verdict: 'include', trial: 'Neo-AEGIS' } });
+  s.edit((state) => { delete state.records['MED-5'].suggestion; });
+  const r = await s.rest([{ id: 'MED-4', include: true }, { id: 'MED-6', include: true, group: 'deliver' }]);
+  assert.equal(r.code, 0, r.err);
+  const { records } = s.state();
+  assert.deepEqual([records['MED-2'].status, records['MED-2'].reason, records['MED-2'].decidedBy], ['excluded', 'single arm', 'suggestion']);
+  assert.deepEqual([records['MED-4'].decidedBy, records['MED-0'].status, records['MED-5'].status], ['claude', 'candidate', 'candidate']);
+  assert.deepEqual(r.json.open.toDecide, ['MED-0', 'MED-1', 'MED-5']);
+  assert.deepEqual(r.json.open.trialsNotCovered, ['TOPGEAR: MED-1', 'PRESERVE: MED-2']);
+  assert.equal(r.json.excludedBySuggestion, 12 - 5 + 6); // the other made-up trials and the six found ones
+  await s.run(['search', 'a', '--query', 'all']);
+  assert.equal(s.state().records[BARE].suggestion.verdict, 'exclude');
+  assert.equal(s.state().records[BARE].decidedBy, 'suggestion');
+});
+
+test('list: suggested in first, then unsure, then out, each with a short reason and trial', async (t) => {
+  const s = await filled(t);
+  s.edit((state) => { for (const r of Object.values(state.records)) Object.assign(r, { pubTypes: [], title: `T ${r.id}` }); });
+  s.suggest({ [BARE]: { verdict: 'include', reason: `meets | the\nrules ${'x'.repeat(200)}`, trial: 'NEO' }, [OPEN]: { verdict: 'unsure', reason: 'arms unclear' } });
+  const lines = (await s.run(['list', 'a'])).out.trim().split('\n').filter((l) => / \| /.test(l));
+  assert.deepEqual(lines.slice(0, 2).map((l) => l.split(' | ')[0]), [BARE, OPEN]);
+  assert.match(lines[0], /\| in: meets \/ the rules x+\.\.\. \(NEO\) \| T /);
+  assert.ok(lines[0].match(/in: (.*) \(NEO\)/)[1].length <= 80);
+  assert.match(lines[1], /\| \?: arms unclear \| T /);
+  assert.match(lines[2], /\| out: single arm \| T /);
 });
 
 test('screen: a reason must name a rule', async (t) => {
@@ -381,7 +419,7 @@ test('a 500 is retried twice, then reported with its address; help lists every c
   finally { broken.clear(); }
   assert.equal(seen.length, 3);
   const help = (await sandbox(t).run([])).out;
-  for (const c of ['start', 'search', 'cited', 'list', 'screen', 'fetch', '--file']) assert.ok(help.includes(c), c);
+  for (const c of ['start', 'search', 'cited', 'list', 'suggest', 'screen', '--rest', 'fetch', '--file']) assert.ok(help.includes(c), c);
 });
 
 test('fetch: without an article body it is abstract-only, never full', async (t) => {
