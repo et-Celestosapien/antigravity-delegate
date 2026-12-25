@@ -82,13 +82,12 @@ test('three copies make one kept record whatever their order, and no conflict is
   assert.equal(findDuplicates(ends).uncertain.length, 3);
 });
 
-test('which record is kept, and opposite decisions are never merged', () => {
+test('which record is kept, and decisions do not stop a merge: they open the record again', () => {
   assert.deepEqual(pairs(two({ pmid: '1' }, { status: 'included' })), ['B<A']);
   assert.deepEqual(pairs(two({ abstract: 'long' }, { pmid: '1' })), ['B<A']);
   assert.deepEqual(pairs(two({}, { abstract: 'long' })), ['B<A']);
   assert.deepEqual(pairs(two({ status: 'included' }, { human: { one: 'include' } })), ['B<A']);
-  uncertain({ status: 'included' }, { status: 'excluded' });
-  uncertain({ pmid: '1', status: 'included' }, { pmid: '1', human: { one: 'exclude' } });
+  certain({ pmid: '1', agreed: { 1: { verdict: 'include' } } }, { pmid: '1', agreed: { 1: { verdict: 'exclude' } } });
 });
 
 test('10,000 records under 10 seconds, also with one title repeated', () => {
@@ -295,7 +294,7 @@ test('random answers: the latest decides each pair, and no answer is dropped in 
       // Nothing unconnected may be merged; what answers connect is merged when nothing speaks against any of it.
       const part = connected((a, b) => latest.get(key(a, b)) ?? evidence.includes(key(a, b)));
       const told = connected((a, b) => latest.get(key(a, b)));
-      const opposed = (a, b) => latest.get(key(a, b)) === false || new Set([a, b].map((id) => original[id].status).filter((v) => v !== 'candidate')).size > 1;
+      const opposed = (a, b) => latest.get(key(a, b)) === false;
       every(NAMES, (a, b) => {
         const one = root(a) === root(b); const said = latest.get(key(a, b));
         if (one) assert.ok(said !== false && part.get(a) === part.get(b), `${a}${b} merged ${at}`);
@@ -318,7 +317,7 @@ test('random answers: the latest decides each pair, and no answer is dropped in 
       const ids = NAMES.map((id) => [random(1000), id]).sort((a, b) => a[0] - b[0]).map(([, id]) => id).slice(0, 2 + random(random(2) ? 5 : 1));
       const error = answer(random(5) < 3 ? 'merge' : 'keepBoth', ids.join());
       const full = error?.match(/--merge (\S+)$/)?.[1];
-      if (full && random(2)) assert.equal(/opposite/.test(answer('merge', full) ?? 'opposite'), true, 'the command in a refusal works');
+      if (full && random(2)) assert.equal(answer('merge', full), null, 'the command in a refusal works');
     }
     // Every question can be closed with the command shown.
     for (let left = 40; found.uncertain.length || found.large.length; left--) {
@@ -348,8 +347,19 @@ function sandbox(t) {
   const start = (...extra) => research(['start', 'a', '--anywhere', '--question', file('q.json', '{}'), ...extra]);
   const imported = (database, ...records) => systematic(['import', 'a', '--file', file(`${database}.ris`, records.map((l) => ['TY  - JOUR', ...l, 'ER  - ', ''].join('\n')).join('')), '--database', database, '--query', 'q', '--date', '2026-12-20']);
   const dedupe = (...extra) => systematic(['dedupe', 'a', ...extra]);
-  const screen = (decisions) => research(['screen', 'a', '--decisions', file('d.json', JSON.stringify(decisions))]);
-  return { root, research, systematic, file, state, edit, start, imported, dedupe, screen };
+  // One person's sheets for both passes: { id, include, reason }.
+  const decide = async (decisions) => {
+    for (const [pass, list] of [[1, decisions], [2, decisions.filter((d) => d.include)]]) {
+      const rows = list.map((d) => `${d.id},${d.include ? 'include' : 'exclude'},${d.reason ?? ''}\n`).join('');
+      if (!rows) continue;
+      for (const args of [['collect', 'a', '--pass', `${pass}`, '--reviewer', 'ab', '--file', file('d.csv', `id,decision,reason\n${rows}`)], ['agree', 'a', '--pass', `${pass}`]]) {
+        const r = await systematic(args);
+        assert.equal(r.code, 0, r.err);
+      }
+    }
+  };
+  const open = async () => (await systematic(['sheet', 'a', '--pass', '1', '--reviewer', 'zz'])).json.open;
+  return { root, research, systematic, file, state, edit, start, imported, dedupe, decide, open };
 }
 
 const AU = 'AU  - Solomon, Scott D.';
@@ -401,11 +411,10 @@ test('dedupe: a duplicate is out of every list, count and table, and a later sea
   const list = await s.research(['list', 'a']);
   assert.match(list.out, /1 records: 1 candidate/);
   assert.ok(!list.out.includes(E));
-  const refused = await s.screen([{ id: E, include: true }]);
+  const refused = await s.systematic(['suggest', 'a', '--pass', '1', '--by', 'claude', '--decisions', s.file('c.json', JSON.stringify([{ id: E, verdict: 'include', reason: 'r' }]))]);
   assert.match(refused.err, new RegExp(`${E} is a duplicate of ${P}`));
-  const screened = await s.screen([{ id: P, include: true }]);
-  assert.deepEqual(screened.json.totals, { records: 1, included: 1, excluded: 0 }, screened.err);
-  assert.equal(screened.json.open.undecided, 0);
+  await s.decide([{ id: P, include: true }]);
+  assert.match((await s.research(['list', 'a'])).out, /1 records: 0 candidate, 1 included/);
   // Found again, by the same database and by another file: still a duplicate, sources passed on, decisions kept.
   await s.imported('Cochrane', [...EMB.slice(0, -1), 'AN  - 2020'], ['TI  - Unrelated study of something', AU]);
   let { records } = s.state();
@@ -422,7 +431,7 @@ test('dedupe: a duplicate is out of every list, count and table, and a later sea
   assert.deepEqual(records[E].sources.map((x) => x.name), ['Embase', 'Cochrane']);
   await s.dedupe('--merge', `${P},${E}`);
   const other = Object.keys(records).find((id) => id !== P && id !== E);
-  await s.screen([{ id: other, include: false, reason: 'not heart failure' }]);
+  await s.decide([{ id: other, include: false, reason: 'not heart failure' }]);
   assert.equal((await s.research(['fetch', 'a'])).code, 0);
   assert.equal((await s.research(['fetch', 'a', '--paper', E, '--file', s.file('p.txt', 'text')])).code, 1);
   await s.research(['tables', 'a']);
@@ -461,23 +470,24 @@ test('dedupe: uncertain pairs are shown in full and stay open until answered', a
   assert.equal(r.json.uncertainPairs, 1, r.err);
   assert.deepEqual(r.json.uncertain[0].records.map((x) => [x.id, x.title, x.year, x.journal, x.doi, x.pmid]),
     [[P, `${TITLE}.`, '2022', 'N Engl J Med', null, '36027570'], [L, TITLE, '2019', 'Lancet', '10.1000/other', null]].sort((a, b) => a[0].localeCompare(b[0])));
-  assert.equal((await s.screen([])).json.open.duplicates.uncertain, 1);
+  assert.equal((await s.open()).duplicates.uncertain, 1);
   assert.equal((await s.dedupe('--keep-both', `${P},${L}`)).json.uncertainPairs, 0);
-  assert.equal((await s.screen([])).json.open.duplicates, undefined);
+  assert.equal((await s.open()).duplicates, undefined);
   assert.equal((await s.dedupe('--merge', `${P},${L}`)).json.duplicates, 1);
 });
 
-test('dedupe: --merge refuses opposite decisions, unknown ids, a registry entry, and quick reviews', async (t) => {
+test('dedupe: --merge opens a record decided two ways and refuses unknown ids, a registry entry, and quick reviews', async (t) => {
   const s = sandbox(t);
   await s.start('--systematic');
   await s.imported('PubMed', PM);
   await s.imported('Embase', EMB);
   await s.imported('CT', ['TI  - Registry', 'UR  - https://clinicaltrials.gov/study/NCT03619213']);
-  await s.screen([{ id: P, include: true }, { id: E, include: false, reason: 'conference abstract only' }]);
-  const r = await s.dedupe();
-  assert.deepEqual([r.json.duplicates, r.json.uncertainPairs], [0, 1]);
+  await s.decide([{ id: P, include: true }, { id: E, include: false, reason: 'conference abstract only' }]);
+  const r = await s.dedupe('--merge', `${P},${E}`);
+  assert.equal(r.json.duplicates, 1, r.err);
+  assert.deepEqual([r.json.openAgain[0].id, s.state().records[P].status], [P, 'candidate']);
   const before = s.state();
-  for (const [pair, why] of [[`${P},${E}`, /opposite decisions/], [`${P},none`, /unknown paper none/], [P, /different ids/], [`${P},${P}`, /different ids/], [`${P},CT-NCT03619213`, /registry/]]) {
+  for (const [pair, why] of [[`${P},none`, /unknown paper none/], [P, /different ids/], [`${P},${P}`, /different ids/], [`${P},CT-NCT03619213`, /registry/]]) {
     const bad = await s.dedupe('--merge', pair);
     assert.equal(bad.code, 1, pair);
     assert.match(bad.err, why);
@@ -534,7 +544,8 @@ test('dedupe: --keep-both gives back the decision a retracted copy took', async 
   await s.start('--systematic');
   await s.imported('PubMed', PM);
   await s.imported('Embase', EMB);
-  s.edit((state) => { for (const r of Object.values(state.records)) Object.assign(r, { status: 'included' }); state.records[E].retracted = true; });
+  const agreed = { verdict: 'include', reason: '', by: 'AB' };
+  s.edit((state) => { for (const r of Object.values(state.records)) Object.assign(r, { agreed: { 1: agreed, 2: agreed }, status: 'included', decidedBy: 'AB' }); Object.assign(state.records[E], { retracted: true, status: 'excluded', reason: 'retracted' }); });
   const before = s.state().records;
   await s.dedupe();
   assert.deepEqual([s.state().records[P].status, s.state().records[P].reason], ['excluded', 'retracted']);
@@ -555,7 +566,7 @@ test('dedupe: uncertain pairs show authors and type, large groups are named in t
   assert.match(list, /Solomon, Scott D\.; Second, A\. \| Conference abstract/);
   for (const id of r.json.largeGroups[0].ids) assert.ok(list.includes(id));
   assert.match(list, /25 records/);
-  assert.equal((await s.screen([])).json.open.duplicates.largeGroups, 1);
+  assert.equal((await s.open()).duplicates.largeGroups, 1);
 });
 
 const SUPPLEMENT = (i) => [`TI  - Abstract about subject ${i} of the meeting`, AU, 'DO  - 10.1000/s'];
@@ -572,7 +583,7 @@ test('dedupe: one command closes a large group, a later import opens only the ne
   const closed = await s.dedupe('--keep-both', group.group);
   assert.equal(closed.code, 0, closed.err);
   assert.deepEqual([closed.json.uncertainPairs, closed.json.largeGroups, closed.json.duplicates], [0, undefined, 0]);
-  assert.equal((await s.screen([])).json.open.duplicates, undefined);
+  assert.equal((await s.open()).duplicates, undefined);
   const added = idOf(SUPPLEMENT(30));
   await s.imported('Scopus', SUPPLEMENT(30));
   const again = await s.dedupe();
@@ -615,7 +626,7 @@ test('dedupe: --keep-both takes back a group the merge gave, not one a person ga
   await s.dedupe('--keep-both', `${a},${b}`);
   assert.deepEqual([group(a), group(b), group('CT-NCT01234567')], ['', 'NCT01234567', 'NCT01234567']);
   await s.dedupe('--merge', `${a},${b}`);
-  await s.screen([{ id: a, include: true, group: 'NCT01234567' }]);
+  s.edit((state) => { state.records[a].group = 'NCT01234567'; delete state.records[a].linked; }); // a person's group
   await s.dedupe('--keep-both', `${a},${b}`);
   assert.equal(group(a), 'NCT01234567');
 });

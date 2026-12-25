@@ -271,10 +271,14 @@ test('no limit of 30 in a systematic review, and links for records with no paper
   pubmed = Array.from({ length: 31 }, (_, i) => `PMID- ${i + 1}\nTI  - T ${i + 1}`);
   await s.search('pubmed');
   await s.search('trials');
-  const all = Object.keys(s.state().records).map((id) => ({ id, include: true }));
-  const r = await s.research(['screen', 'a', '--decisions', s.file('d.json', JSON.stringify(all))]);
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.json.totals.included, 33);
+  const rows = Object.keys(s.state().records).map((id) => `${id},include,\n`).join('');
+  for (const pass of ['1', '2']) {
+    for (const args of [['collect', 'a', '--reviewer', 'ab', '--file', s.file('d.csv', `id,decision,reason\n${rows}`)], ['agree', 'a']]) {
+      const r = await s.systematic([...args, '--pass', pass]);
+      assert.equal(r.code, 0, r.err);
+    }
+  }
+  assert.match((await s.research(['list', 'a'])).out, /33 included/);
   assert.match((await s.research(['list', 'a', '--paper', 'CT-NCT03521934'])).out, /https:\/\/clinicaltrials\.gov\/study\/NCT03521934/);
 });
 
@@ -348,7 +352,7 @@ test('search log and open items: each source named, a cut-off search stays open'
   await s.imported(risOf('TI  - T'));
   s.edit((state) => { state.searches[1].query = 'all'; });
   await s.research(['search', 'a', '--query', 'all']);
-  const r = await s.research(['screen', 'a', '--decisions', s.file('d.json', '[]')]);
+  const r = await s.systematic(['sheet', 'a', '--pass', '1', '--reviewer', 'ab']);
   assert.deepEqual(r.json.open.cutOff, [{ query: 'all', hits: 3, taken: 1 }], r.err);
   assert.equal((await s.research(['tables', 'a'])).code, 0);
   const log = readFileSync(join(s.root, 'research', 'a', 'search-log.md'), 'utf8');
@@ -368,9 +372,10 @@ test('a record new after screening is a candidate', async (t) => {
   await s.start('--systematic');
   pubmed = ['PMID- 1\nTI  - One'];
   await s.search('pubmed');
-  await s.research(['screen', 'a', '--decisions', s.file('d.json', '[{"id":"MED-1","include":true}]')]);
+  await s.systematic(['collect', 'a', '--pass', '1', '--reviewer', 'ab', '--file', s.file('d.csv', 'id,decision,reason\nMED-1,include,\n')]);
+  await s.systematic(['agree', 'a', '--pass', '1']);
   pubmed = ['PMID- 1\nTI  - One', 'PMID- 2\nTI  - Two'];
   await s.search('pubmed');
   const { records } = s.state();
-  assert.deepEqual([records['MED-1'].status, records['MED-2'].status, records['MED-2'].human], ['included', 'candidate', undefined]);
+  assert.deepEqual([records['MED-1'].agreed[1].verdict, records['MED-2'].status, records['MED-2'].human], ['include', 'candidate', undefined]);
 });

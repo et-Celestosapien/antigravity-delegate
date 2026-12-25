@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 // What a systematic review needs beyond research.mjs, on the same folder and review.json.
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { dedupe } from './duplicates.mjs';
-import { add, load, today, update } from './research.mjs';
+import { add, load, stillOpen, today, update } from './research.mjs';
+import { agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 
 const HELP = `systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
 systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
 systematic dedupe <topic> [--merge <idA>,<idB>[,...]] [--keep-both <idA>,<idB>[,...] | <group>]   merges certain duplicates, lists the rest;
-                                                     --merge says that all those named are one paper, --keep-both that all are different`;
+                                                     --merge says that all those named are one paper, --keep-both that all are different
+Screening, pass 1 on title and abstract, pass 2 on full text. Only people decide:
+systematic suggest <topic> --pass 1|2 --by claude --decisions <file.json>   [{ "id", "verdict": "include"|"exclude"|"maybe", "reason" }]; Gemini's: research suggest
+systematic sheet <topic> --pass 1|2 --reviewer <initials> [--with-ai] [--new]   one person's CSV sheet; --new: only what they have not judged
+systematic collect <topic> --pass 1|2 --reviewer <initials> --file <csv>   reads their decisions
+systematic agree <topic> --pass 1|2 [--file <csv>]   settles equal answers, writes the disagreements; --file reads them decided`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -42,14 +48,6 @@ async function search(topic, o) {
   const cut = hits > records.length;
   const done = log(topic, { source: name, query: o.query, date: today(), hits, taken: records.length, cut, warnings }, records, `search: ${o.query}`);
   return { source: name, query: o.query, hits, taken: records.length, ...done, warnings, ...(cut ? { note: `cut off: ${hits} hits, only ${records.length} taken` } : {}) };
-}
-
-// Database exports come as UTF-8, UTF-16 or, from older Windows programs, Windows-1252.
-function decoded(bytes) {
-  const as = (encoding, options) => ({ encoding, text: new TextDecoder(encoding, options).decode(bytes) });
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return as('utf-16le');
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return as('utf-16be');
-  try { return as('utf-8', { fatal: true }); } catch { return as('windows-1252'); }
 }
 
 function importExport(topic, o) {
@@ -92,17 +90,87 @@ function duplicates(topic, o) {
     return {
       records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
       uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,
+      ...(records.some((r) => r.conflict) ? { openAgain: records.filter((r) => r.conflict).map((r) => ({ id: r.id, conflict: r.conflict })), openAgainWhy: 'merged records were judged differently: judge them again (sheet --new, collect, agree)' } : {}),
       ...(groups.length ? { largeGroups: groups.slice(0, 20).map((g) => ({ ...g, ids: g.ids.slice(0, 50) })), lookAtLargeGroups: howTo } : {}),
       ...(certain.length > 30 || pairs.length > 20 || groups.length > 20 || large.some((g) => g.size > 50) ? { note: `not all are shown here: read ${fullList}` } : {}),
     };
   });
 }
 
+const passOf = (o) => (['1', '2'].includes(o.pass) ? Number(o.pass) : fail('--pass must be 1 (title and abstract) or 2 (full text)'));
+
+// Claude's view, kept beside the people's and never in their place.
+function suggest(topic, o) {
+  opened(topic);
+  const pass = passOf(o);
+  if (o.by !== 'claude') fail('--by must be claude; Gemini\'s suggestions come from research suggest');
+  if (!o.decisions) fail('--decisions <file> is required');
+  const given = JSON.parse(readFileSync(o.decisions, 'utf8').replace(/^\uFEFF/, ''));
+  if (!Array.isArray(given)) fail('the decisions file must hold a list');
+  return update(topic, (review) => {
+    const problems = [];
+    for (const { id, verdict, reason } of given) {
+      const record = Object.hasOwn(review.records, id) ? review.records[id] : null;
+      if (!record) problems.push(`unknown paper ${id}`);
+      else if (record.duplicateOf) problems.push(`${id} is a duplicate of ${record.duplicateOf}: suggest for that one`);
+      else if (!['include', 'exclude', 'maybe'].includes(verdict) || !String(reason ?? '').trim()) problems.push(`${id}: needs verdict include, exclude or maybe, and a reason`);
+      else (record.claude ??= {})[pass] = { verdict, reason: reason.trim() };
+    }
+    if (problems.length) fail(`nothing saved: ${problems.slice(0, 20).join('; ')}`);
+    return { saved: given.length, pass, without: atPass(review, pass).filter((r) => !r.claude?.[pass]).length };
+  });
+}
+
+// A sheet a person may have filled in is never written over: a different one gets the next number.
+function keep(topic, name, content) {
+  for (let n = 1; ; n++) {
+    const file = join('research', topic, `${name}${n > 1 ? `-${n}` : ''}.csv`);
+    if (!existsSync(file)) { writeFileSync(file, content, { flag: 'wx' }); return file; }
+    if (readFileSync(file, 'utf8') === content) return file;
+  }
+}
+
+function sheetCommand(topic, o) {
+  const review = load(opened(topic));
+  const pass = passOf(o);
+  const reviewer = initials(o.reviewer);
+  if (!atPass(review, pass).length) fail(pass === 2 ? 'no record is agreed as include or maybe at pass 1' : 'no records yet: search first');
+  const csv = screeningSheet(review, pass, { reviewer, withAi: o['with-ai'], onlyNew: o.new });
+  if (!csv) return { pass, reviewer, note: `${reviewer} has judged every record of pass ${pass}: no sheet written` };
+  const file = keep(topic, `screening-pass${pass}-${reviewer}${o['with-ai'] ? '-with-ai' : ''}${o.new ? '-new' : ''}`, csv);
+  return {
+    sheet: file, pass, reviewer, records: parseCsv(Buffer.from(csv)).length - 1,
+    next: `${reviewer} fills in decision and reason, saves as CSV; then: systematic collect ${topic} --pass ${pass} --reviewer ${reviewer} --file ${file}`, open: stillOpen(review),
+  };
+}
+
+function collectCommand(topic, o) {
+  opened(topic);
+  const pass = passOf(o);
+  const reviewer = initials(o.reviewer);
+  if (!o.file) fail('--file <csv> is required');
+  const rows = parseCsv(readFileSync(o.file));
+  return update(topic, (review) => collect(review, pass, reviewer, rows));
+}
+
+function agreeCommand(topic, o) {
+  opened(topic);
+  const pass = passOf(o);
+  const rows = o.file === undefined ? null : parseCsv(readFileSync(o.file));
+  return update(topic, (review) => {
+    const taken = rows ? { settledFromFile: settleRows(review, pass, rows) } : {};
+    const { reply, disagreements } = agree(review, pass);
+    const file = disagreements && keep(topic, `screening-pass${pass}-disagreements`, disagreements);
+    return { ...reply, ...taken, ...(file ? { sheet: file, next: `the reviewers settle each row (decision, reason, by); then: systematic agree ${topic} --pass ${pass} --file ${file}` } : {}), open: stillOpen(review) };
+  });
+}
+
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
-    const one = { type: 'string' };
-    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one } });
-    const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values) };
+    const one = { type: 'string' }; const flag = { type: 'boolean' };
+    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag } });
+    const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
+      suggest: () => suggest(topic, values), sheet: () => sheetCommand(topic, values), collect: () => collectCommand(topic, values), agree: () => agreeCommand(topic, values) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);
   } catch (error) {
     console.error(`systematic: ${error.message.replace(/\s*\n\s*/g, ' ')}`);
