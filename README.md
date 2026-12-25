@@ -16,7 +16,7 @@ Ask Claude to "turn on automatic delegation", or run:
 ```text
 node <plugin folder>/skills/antigravity-delegate/scripts/agy-run.mjs auto on
 ```
-From the next session, Claude considers delegating any sizeable, checkable coding task in any project, without being asked. Small edits, open design questions and unexplained bugs stay with Claude. `auto off` stops it, and `auto off --project <path>` excludes one project. It is off until you turn it on, because **code in a delegated worktree can be sent to Google**.
+From the next session, Claude considers delegating any sizeable, checkable coding task in any project, without being asked. Small edits, open design questions and unexplained bugs stay with Claude, and questions about what published studies show go to `antigravity-research`. `auto off` stops it, and `auto off --project <path>` excludes one project. It is off until you turn it on, because **code in a delegated worktree can be sent to Google**.
 
 ## Examples
 Ask for the work as you normally would. With automatic use on, you do not need to mention Antigravity.
@@ -24,6 +24,7 @@ Ask for the work as you normally would. With automatic use on, you do not need t
 - "Build the settings page, the audit log and the email templates from this plan." Up to three workers run at once, each in its own worktree.
 - "Delegate the refactor of `billing/` to Antigravity and keep the public API unchanged."
 - "Digest the PDFs in `sources/` and give me a table of every dose with its page number."
+- "What does the evidence say about preoperative chemoradiotherapy versus perioperative chemotherapy in oesophageal cancer?"
 - "Turn off automatic delegation for this project."
 
 ## What happens
@@ -44,9 +45,11 @@ When a delegation starts and the last check is over a day old, the launcher asks
 | | |
 |---|---|
 | Runs | `agy`, `git` and the check commands Claude lists, on your machine as you. One Claude Code hook at session start, which only prints a short instruction and only if you turned automatic use on |
-| Sends to Google, through your own `agy` sign-in | the packet, and whatever the worker reads in its worktree (or in the PDFs you ask it to digest) |
+| Sends to Google, through your own `agy` sign-in | the packet, and whatever the worker reads in its worktree (or in the PDFs you ask it to digest). For an evidence review: the question, web search terms, the abstracts, the text of each paper read and the sentences of the summary |
+| Sends to Europe PMC (`www.ebi.ac.uk`) | for an evidence review: search terms and the identifiers of papers looked up or downloaded |
 | Fetches | OpenRouter's public model list, at most once a day. The request contains nothing about you |
 | Stores in `~/.agy-delegate/` | model data, settings, and a log of outcomes (project and task names, model, sizes, timings) with no code or prompts |
+| Stores in your project | `research/<topic>/`: an evidence review's question, records, tables, summary and paper text |
 
 There is no telemetry, and the author receives nothing. See [PRIVACY.md](PRIVACY.md).
 
@@ -59,6 +62,9 @@ There is no telemetry, and the author receives nothing. See [PRIVACY.md](PRIVACY
 
 ## Second skill: `antigravity-digest`
 Gemini reads large PDFs (guidelines, manuals, papers) into page-cited digests, scripts check the numbers against the source, and Claude writes the summary or slides. It has a clinical-guideline mode. Everything the worker reads goes to Google, so keep patient identifiers out. It needs `pdftotext` (part of Git for Windows; `brew install poppler`; `apt install poppler-utils`). See its [`SKILL.md`](skills/antigravity-digest/SKILL.md).
+
+## Third skill: `antigravity-research`
+Ask a clinical or scientific question in plain words and get a **quick evidence review**: a referenced summary and an evidence table. Claude searches Europe PMC, one Gemini worker searches the web, and only papers a database confirms are kept. Gemini and Claude both screen the abstracts. You approve the paper list once. Open-access papers are fetched, up to three Gemini workers extract results with a quote for each, a script checks every number against the paper, and Claude reads the main results before writing. Gemini then checks each cited sentence of the summary against its paper, and Claude judges what it flags. It covers at most 30 papers, is not a systematic review, and is a draft to verify before clinical use. Search terms go to Europe PMC and Google, and abstracts, paper text and summary sentences go to Google, so keep patient identifiers out. See its [`SKILL.md`](skills/antigravity-research/SKILL.md).
 
 ## Troubleshooting
 | Problem | Fix |

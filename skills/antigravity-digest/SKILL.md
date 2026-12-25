@@ -5,13 +5,14 @@ description: Delegate token-heavy reading of PDFs and documents (guidelines, dru
 
 # antigravity-digest: Gemini reads, Claude verifies and writes
 
-Sibling of `antigravity-delegate` (code). Before starting, run its `agy-run preflight` (`node "<antigravity-delegate skill directory>/scripts/agy-run.mjs" preflight`): it shows quota, how many workers to run at once, and the model for each role. This skill only covers reading. Verified on agy 1.4.6, Windows + PowerShell, 2026-10-24.
+Sibling of `antigravity-delegate` (code). Before starting, run its `agy-run preflight` (`node "<antigravity-delegate skill directory>/scripts/agy-run.mjs" preflight`): it shows quota, how many workers to run at once, and the model for each role. This skill only covers reading. Verified on agy 1.4.6, Windows + PowerShell, 2026-10-24; the page-image and dose-table checks were repeated on agy 1.6.4, 2026-12-25.
 
 ## What was verified (and what was not)
+- **agy 1.6.4** (one run, `gemini-4-hydrogen-high`, a self-made 2-page PDF cut with `qpdf`): the worker reported reading it with `read_file` as page images. It copied a 4-row renal dose table and a 3-row cycles table exactly (µmol/L, µg/kg, mg/m², `≥`), and a line that existed only as a picture, with no text layer. `check-numbers` listed that line's numbers as `INVENTED?` because the text layer does not have them. The rest below was not rerun.
 - `agy` reads a PDF with its `read_file` tool as **page images plus a text layer**. It reproduced an AJCC table whose text layer is scrambled, and a multi-row dose table, exactly. Moderate files go in whole (141 pages / 1.5 MB and 504 pages / 9.8 MB worked).
 - A **1,022-page / 90 MB** file overflowed the context; the worker then tried a shell command (denied) and produced nothing. `read_file` has **no page-range option** (only line/byte offsets, about 800 lines / 46 KB per call). So big files must be cut first.
 - Handing the worker an extracted **text** slice is not safe for doses: the text layer lost the micro sign (`27 mol/L` for µmol/L), a `≥`, and the column order of a cycles-per-setting table. A **PDF slice** of the same two pages fixed all three.
-- `agy` has a built-in web **search** (no raw fetch), but the URLs it returned were wrong or dead in 2 of 3 cases. Claude does all document finding and fetching.
+- `agy` has a built-in web **search** (no raw fetch), but the URLs it returned were wrong or dead in 2 of 3 cases. Confirm anything it finds before using it.
 - Not verified: scanned PDFs (no text layer), docx/pptx/xlsx/image inputs, the exact size limit between 504 and 1,022 pages, flowcharts checked by eye (Claude cannot render pages), and quota cost of large image reads (measured 1-5% of the five-hour Gemini limit per run on small tests; re-measure).
 
 ## When to delegate, when not
@@ -37,7 +38,7 @@ qpdf "<file.pdf>" --pages . 890-891 -- "<packet>/slice.pdf"
 `qpdf` is installed with `winget install --id QPDF.QPDF -e`, `brew install qpdf` or `apt install qpdf` (ask the user first; on Windows it may not be on PATH in an open shell, check `C:\Program Files\qpdf*\bin`). Never send a text extract of a dose or table page in place of the PDF.
 
 ## Step 4: launch
-From the packet folder (writes are allowed only there). Files outside it need `--add-dir <folder>` on that launch; the slice inside the packet folder does not. Always pass `--model`, using the **coding** model from `preflight` (no Gemini 4 model has been tested on page images, so spot-check the first digest against the PDF), no `--effort` with a `-high` id, call `agy` directly with `2>&1`, `--log-file`, run in the background, up to 3 at once.
+From the packet folder (writes are allowed only there). Files outside it need `--add-dir <folder>` on that launch; the slice inside the packet folder does not. Always pass `--model`, using the **coding** model from `preflight` (tested on page images with one small file only, so spot-check the first digest against the PDF), no `--effort` with a `-high` id, call `agy` directly with `2>&1`, `--log-file`, run in the background, up to 3 at once.
 ```
 agy -p "<prompt>" --mode accept-edits --add-dir "<source folder>" --model <coding model> --print-timeout 20m --log-file "<packet>/agy.log" 2>&1
 ```
@@ -69,8 +70,8 @@ Use for NCCN/ASCO/ESMO/ASTRO/ESTRO/NRG material, drug monographs and chemotherap
 - **Radiotherapy:** capture dose, fractions, target volumes, margins and OAR constraints as separate fields.
 - The first two guideline pages of a document give its name and version; record them once per source.
 
-## Finding and fetching documents (Claude, not agy)
-Use Claude's own search, PubMed and fetch tools. Downloading any file needs the user's yes in chat with file name, source and size. NCCN PDFs need the user's own login; Claude cannot sign in. ASTRO, ESMO, ASCO, NRG/RTOG contouring atlases and open-access ESTRO papers are usually fetchable; paywalled ones need the user's institutional access. Check every URL before giving it to the user.
+## Finding and fetching documents
+To find studies or answer what the published evidence shows, use the skill `antigravity-delegate:antigravity-research`. Guidelines and manuals are not papers: Claude finds those with its own search and fetch tools. Downloading a file needs the user's yes in chat with file name, source and size; NCCN PDFs need the user's own login. Check every URL before giving it to the user.
 
 ## Failure cheatsheet
 | Symptom | Cause / action |

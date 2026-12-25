@@ -73,7 +73,7 @@ const percent = (n) => `${+(100 * n).toFixed(1)}%`;
 // Quota is per account, so anything else that ran in between is counted too.
 export function quotaTable(before, after) {
   if (!after) return ['quota unavailable'];
-  return ['| Quota | Before | After | Used | Resets |', '|---|---|---|---|---|',
+  return ['| Antigravity quota left | Before | After | Used | Resets |', '|---|---|---|---|---|',
     ...Object.entries(after).flatMap(([pool, windows]) => Object.entries(windows).map(([name, b]) => {
       const was = before?.[pool]?.[name]?.left;
       const used = was === undefined ? '?' : b.left > was ? 'window reset' : percent(was - b.left);
