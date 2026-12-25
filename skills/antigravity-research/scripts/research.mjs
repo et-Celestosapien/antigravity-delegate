@@ -564,12 +564,17 @@ function rebuild(topic) {
   });
   const papers = gather(topic, review);
   const files = buildTables(review, papers);
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(folder(topic), name), content);
-  return { review, papers, files };
+  // A table open in Excel cannot be written on Windows; the summary is checked all the same.
+  const unwritten = [];
+  for (const [name, content] of Object.entries(files)) {
+    try { writeFileSync(join(folder(topic), name), content); } catch (error) { unwritten.push(`${name} could not be written (${error.code}): close it if it is open, then run this again`); }
+  }
+  return { review, papers, files, unwritten };
 }
 
 function tables(topic) {
-  const { papers, files } = rebuild(topic);
+  const { papers, files, unwritten } = rebuild(topic);
+  if (unwritten.length) fail(unwritten.join('; '));
   return [`wrote ${Object.keys(files).join(', ')} in ${folder(topic)}`,
     ...papers.filter((p) => p.why).map((p) => `not extracted: [${p.record.ref}] ${p.record.id}: ${p.why}`)].join('\n');
 }
@@ -677,11 +682,11 @@ function finish(topic) {
   let problems; let also = [];
   // Whatever goes wrong, the quota table is printed.
   try {
-    const { review, papers } = rebuild(topic);
+    const { review, papers, unwritten } = rebuild(topic);
     if (!existsSync(file)) problems = [`summary.md is missing from ${folder(topic)}`];
     else {
       const summaryText = readFileSync(file, 'utf8');
-      problems = checkSummary(summaryText, review, papers);
+      problems = [...unwritten, ...checkSummary(summaryText, review, papers)];
       also = notes(topic, review, citing(topic), summaryText);
     }
   } catch (error) { problems = [`finish could not check, run it again: ${oneLine(error)}`]; }

@@ -353,6 +353,18 @@ with drug [1].
     assert.match(r.out, /\| Quota \| Before \| After \|/);
   });
 
+  test('finish: a table that cannot be written is named, and the summary is still checked', async (t) => {
+    const s = sandbox(t);
+    await s.finish('# R\n\nFollow-up was 61 months [1].\n');
+    rmSync(join(s.dir, 'evidence.csv'));
+    mkdirSync(join(s.dir, 'evidence.csv'));
+    const r = await s.run('finish');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /evidence\.csv could not be written \(E\w+\): close it/);
+    assert.match(r.out, /^line 3: .*61/m);
+    assert.match((await s.run('tables')).err, /evidence\.csv could not be written/);
+  });
+
   test('finish: rechecks the forms, so a stale ok flag supports nothing', async (t) => {
     const s = sandbox(t, { forms: { 'MED-1': form({ follow_up: fact('61 months', 'follow-up was 61 months') }), 'MED-2': form2() } });
     const r = await s.finish('# R\n\nFollow-up was 61 months [1].\n');

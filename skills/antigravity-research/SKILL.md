@@ -138,6 +138,7 @@ The check:
 - **Every sentence that states a result or a conclusion needs a citation mark**, in the Short answer too, using the numbers in `references.md`. Only cited sentences are audited.
 - A cited sentence may hold only numbers from the cited paper's verified facts, and its year. Give one study's numbers per sentence: with two marks, the check cannot tell which study a number belongs to. This review's counts (searches, records found, excluded, included) and numbers that are only in the question go in a sentence without a mark.
 - A heading states no result: no citation mark, and no number but a label, a year of a paper, or one an uncited sentence could hold.
+- A timepoint or dose that `finish` does not accept is usually missing from the quote: check it in the paper, extend the quote in the form to include it, then `verify`.
 - Write numbers as the papers print them: no calculated differences, conversions or rounding. Never spell a result in words to get past the check.
 - Square brackets are for citation marks only, such as [1], [2, 3] or [1-3].
 - Keep search dates out; they are in `search-log.md`.
