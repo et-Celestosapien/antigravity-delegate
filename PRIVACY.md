@@ -4,7 +4,7 @@ Last updated 25 December 2026. Applies to the `antigravity-delegate` plugin.
 
 **The author collects nothing.** The plugin has no telemetry and no server.
 
-**Google.** When work is delegated, the Antigravity CLI (`agy`) runs on your machine under your own Google sign-in. It sends the task description and the files the worker reads (code in the worktree, PDFs you asked to have digested, or, for an evidence review, your question, the web searches and the text of the papers, including PDFs you supply) to Google. Google's terms and privacy policy for your Antigravity account apply: <https://policies.google.com/privacy>. Do not delegate material you may not share with Google, such as patient identifiers or confidential client code.
+**Google.** When work is delegated, the Antigravity CLI (`agy`) runs on your machine under your own Google sign-in. It sends the task description and the files the worker reads (code in the worktree, PDFs you asked to have digested, or, for an evidence review, your question, the web searches, the abstracts, the text of the papers, including PDFs you supply, and the sentences of its summary) to Google. Google's terms and privacy policy for your Antigravity account apply: <https://policies.google.com/privacy>. Do not delegate material you may not share with Google, such as patient identifiers or confidential client code.
 
 **Europe PMC.** For an evidence review, search terms and paper identifiers are sent to `https://www.ebi.ac.uk/europepmc` (EMBL-EBI), and open-access full text is downloaded from it. No name, email or account is sent. EMBL-EBI sees your IP address: <https://www.ebi.ac.uk/data-protection/privacy-notice/embl-ebi-public-website/>. Keep patient details out of your question.
 

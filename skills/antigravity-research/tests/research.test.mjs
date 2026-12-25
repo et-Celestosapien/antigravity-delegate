@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -19,6 +19,7 @@ const seen = [];
 const broken = new Set(); // paths that answer 500
 const replies = new Map(); // paths that answer 200 with this instead
 const meanwhile = new Map(); // paths that first run this, as another command would during the wait
+let gate = null; // { size, held }: searches are answered together, once `size` of them wait
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   seen.push(decodeURIComponent(req.url.replaceAll('+', ' ')));
@@ -38,7 +39,9 @@ const server = createServer((req, res) => {
   else found = q === 'all' ? RECORDS : RECORDS.filter((r) => q.split(' ').includes(r.id));
   const from = +(url.searchParams.get('cursorMark').replace('*', '') || 0);
   const to = from + Math.min(+url.searchParams.get('pageSize'), 4); // small pages, so the cursor is followed
-  send({ hitCount: found.length, nextCursorMark: to < found.length ? String(to) : url.searchParams.get('cursorMark'), resultList: { result: found.slice(from, to) } });
+  const answer = () => send({ hitCount: found.length, nextCursorMark: to < found.length ? String(to) : url.searchParams.get('cursorMark'), resultList: { result: found.slice(from, to) } });
+  if (!gate) return answer();
+  if (gate.held.push(answer) === gate.size) for (const held of gate.held.splice(0)) held();
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 server.unref();
@@ -61,7 +64,7 @@ function sandbox(t) {
   const screen = (decisions) => run(['screen', 'a', '--decisions', file('d.json', decisions)]);
   const edit = (change) => { const s = state(); change(s); writeFileSync(join(root, 'research', 'a', 'review.json'), JSON.stringify(s)); };
   // What `suggest` would have saved; records not named here are suggested out.
-  const suggest = (given = {}) => edit((s) => { for (const r of Object.values(s.records)) r.suggestion = { verdict: 'exclude', reason: 'single arm', trial: '', report: 'primary', ...given[r.id] }; });
+  const suggest = (given = {}) => edit((s) => { for (const r of Object.values(s.records)) r.suggestion = { verdict: 'exclude', reason: 'single arm', trial: '', report: 'other', ...given[r.id] }; });
   // Includes these and excludes every other record, as fetch wants a decision on all of them.
   const decide = (...ids) => { suggest(); return screen(Object.keys(state().records).map((id) => (ids.includes(id) ? { id, include: true } : { id, include: false, reason: `other population: ${id}` }))); };
   const rest = (decisions) => run(['screen', 'a', '--decisions', file('d.json', decisions), '--rest']);
@@ -226,13 +229,16 @@ async function trials(t) {
 const no = (id, reason = 'single arm') => ({ id, include: false, reason });
 const all = Array.from({ length: 12 }, (_, i) => `MED-${i}`);
 
-test('screen: no randomised trial is excluded before the second reader', async (t) => {
+test('screen: a trial without a suggestion may not share a reason, but leaves for one of its own', async (t) => {
   const s = await trials(t);
   const r = await s.screen([no('MED-0'), no(BARE)]);
   assert.equal(r.code, 1);
-  assert.match(r.err, /nothing saved: 1 randomised trial\(s\) have no suggestion yet \(MED-0\): run suggest a first/);
+  assert.match(r.err, /nothing saved: 1 randomised trial\(s\) .*MED-0 .*\(no suggestion: run suggest a\).*reason of its own/);
   assert.equal(s.state().records[BARE].status, 'candidate');
   assert.equal((await s.screen([no(BARE)])).code, 0); // not a trial
+  const own = await s.screen([no('MED-0', 'animals only, no patients enrolled')]);
+  assert.equal(own.code, 0, own.err);
+  assert.equal(s.state().records['MED-0'].status, 'excluded');
 });
 
 test('screen: where both readers say exclude, any number may share a reason', async (t) => {
@@ -575,4 +581,43 @@ test('fetch --file: a different file drops the old extract, the same file keeps 
   assert.ok(existsSync(form));
   await attach('Another.');
   assert.equal(existsSync(form), false);
+});
+
+test('commands started together all succeed and nothing is lost', async (t) => {
+  t.after(() => { gate = null; });
+  const s = await filled(t);
+  s.edit((state) => { for (let i = 0; i < 3000; i++) state.records[`MED-${i}`] = { ...state.records[OPEN], id: `MED-${i}` }; }); // slow enough to overlap
+  gate = { size: 8, held: [] };
+  const queries = Array.from({ length: 8 }, (_, i) => `MED-${i}x`);
+  const done = await Promise.all(queries.map((q) => s.run(['search', 'a', '--query', q])));
+  assert.deepEqual(done.filter((r) => r.code).map((r) => r.err), []);
+  assert.deepEqual(s.state().searches.map((x) => x.query).sort(), ['all', ...queries].sort());
+  assert.deepEqual(readdirSync(join(s.root, 'research', 'a')).sort(), ['.gitignore', 'review.json']);
+});
+
+test('a lock left by a killed command is taken over; a fresh one stops the command with a message', async (t) => {
+  const s = await filled(t);
+  const lock = join(s.root, 'research', 'a', 'review.lock');
+  mkdirSync(lock);
+  const old = new Date(Date.now() - 31_000);
+  utimesSync(lock, old, old);
+  const taken = await s.run(['search', 'a', '--query', 'all']);
+  assert.equal(taken.code, 0, taken.err);
+  assert.equal(existsSync(lock), false);
+  mkdirSync(lock);
+  const held = await s.run(['search', 'a', '--query', 'all']);
+  assert.equal(held.code, 1);
+  assert.match(held.err, /another command is still writing.*run this one again/);
+  assert.equal(s.state().searches.length, 2);
+});
+
+test('fetch --file: a paper whose title is not at its start is noted', async (t) => {
+  const s = await filled(t);
+  await s.decide(OPEN);
+  const attach = (text) => s.run(['fetch', 'a', '--paper', OPEN, '--file', s.file('mine.txt', text)]);
+  const other = await attach('Slow cooking. Braise the onions until they are soft, then add the stock.');
+  assert.equal(other.code, 0, other.err);
+  assert.match(other.json.note, /title.*check that this file is MED-35971840/);
+  const right = await attach(`Original article\n${RECORDS[0].title.toUpperCase()}\nBackground`);
+  assert.equal(right.json.note, undefined);
 });

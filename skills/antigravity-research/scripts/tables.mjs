@@ -58,14 +58,13 @@ function excluded(review) {
 
 const sentence = (s) => `${String(s).replace(/[.\s]+$/, '')}.`;
 
-// Not a Markdown list: that would renumber the entries after a gap.
-function references(papers) {
-  return `# References\n\n${papers.map(({ record: r }) => {
-    const labels = [r.text === 'abstract' && 'abstract only', r.preprint && 'preprint', r.text === 'pdf' && 'supplied by user'].filter(Boolean);
-    return [`[${r.ref}]`, ...[r.authors, r.title, r.journal, r.year].filter(Boolean).map(sentence),
-      r.doi && `https://doi.org/${r.doi}`, r.pmid && `PMID: ${r.pmid}`, labels.length && `(${labels.join('; ')})`].filter(Boolean).join(' ');
-  }).join('\n\n')}\n`;
+function entry(r) {
+  const labels = [r.text === 'abstract' && 'abstract only', r.preprint && 'preprint', r.text === 'pdf' && 'supplied by user'].filter(Boolean);
+  return [`[${r.ref}]`, ...[r.authors, r.title, r.journal, r.year].filter(Boolean).map(sentence),
+    r.doi && `https://doi.org/${r.doi}`, r.pmid && `PMID: ${r.pmid}`, labels.length && `(${labels.join('; ')})`].filter(Boolean).join(' ');
 }
+// Not a Markdown list: that would renumber the entries after a gap.
+const references = (papers) => `# References\n\n${papers.map((p) => entry(p.record)).join('\n\n')}\n`;
 
 // The sheet the summary is written from: a block per trial group, or per paper without one, in reference order.
 function studies(papers) {
@@ -78,12 +77,10 @@ function studies(papers) {
     const labels = [TEXT[r.text] ?? 'no text', r.preprint && 'preprint', r.imageTables && `${r.imageTables} table(s) missing`].filter(Boolean);
     const { label, value } = verified(text);
     const some = (name, items) => (items.length ? items : ['none extracted']).map((s) => `${name}: ${s}`);
-    const main = form?.results.filter((x) => x.main) ?? [];
     const lines = !form ? [`UNVERIFIED: ${notExtracted(why)}`] : [
       ...[['Design', 'design'], ['Population', 'population'], ['Randomised', 'randomised'], ['Completion', 'completion'], ['Follow-up', 'follow_up']].map(([name, k]) => `${name}: ${value(form[k])}`),
       ...some('Arm', form.arms.map((a) => `${label(a.name)}: n=${value(a.n)}; ${value(a.regimen)}`)),
-      ...some(main.length || !form.results.length ? 'Result' : 'Result (none marked main)', (main.length ? main : form.results)
-        .map((x) => `${label(x.outcome)}, ${label(x.timepoint)}; ${label(x.comparison)}; ${label(x.population)}: ${value(x.finding)}`)),
+      ...(form.results.length ? form.results.map((x) => `Result${x.main ? ' (primary)' : ''}: ${label(x.outcome)}, ${label(x.timepoint)}; ${label(x.comparison)}; ${label(x.population)}: ${value(x.finding)}`) : ['Result: none extracted']),
       ...some('Harm', form.harms.map((h) => `${label(h.event)}: ${value(h.finding)}`)),
       ...some('Limitation', form.limitations.map(value)),
     ];
@@ -132,24 +129,34 @@ const STOP = /[.!?][*_"”’')]*/g;
 const ABBREVIATION = /\b(?:[Vv]s|al|e\.g|i\.e|approx|cf|ca|Fig|No|Dr)\.$/;
 const MARKS = new RegExp(`^(?:\\s*${MARK.source})+`, 'u');
 
-// Paragraphs, list items and table rows with the line each starts on. Headings and a reference list are left out.
+// Paragraphs, list items, table rows and headings with the line each starts on. `aside`: under Question or Limits.
+// The lines of the reference list are kept apart, in `references` (null without such a section).
 function blocks(lines) {
   const out = [];
   let open = null;
   let skip = 0;
+  let aside = 0;
   let title = '';
+  out.references = null;
   lines.forEach((raw, i) => {
     const heading = raw.match(/^\s{0,3}(#{1,6})\s+(.*)/);
     if (heading) {
       open = null;
       title = heading[2].trim();
-      if (heading[1].length <= skip) skip = 0;
-      if (/^(?:references|reference list|sources|bibliography)\s*:?\s*$/i.test(heading[2])) skip = heading[1].length;
+      const level = heading[1].length;
+      if (level <= skip) skip = 0;
+      if (level <= aside) aside = 0;
+      if (/^(?:references|reference list|sources|bibliography)\s*:?\s*$/i.test(title)) {
+        skip = level;
+        out.references ??= [];
+      } else if (!skip) out.push({ line: i + 1, text: title, heading: true });
+      if (!aside && /^(?:question|limits|limitations)\s*:?\s*$/i.test(title)) aside = level;
       return;
     }
     // ">" marks a quotation only where the block starts as one; wrapped into a paragraph it is "more than".
     const quote = /^\s*>\s/.test(raw) && (!open || open.quote);
     const line = quote ? raw.replace(/^\s*>\s+/, '') : raw;
+    if (skip && line.trim()) out.references.push({ line: i + 1, text: line });
     if (skip || !line.trim()) { open = null; return; }
     const bullet = line.match(BULLET);
     // A wrapped line that happens to start "24. " is not a list item.
@@ -159,10 +166,10 @@ function blocks(lines) {
       const last = out.at(-1);
       // A row is read under its table's header row.
       const head = last?.row && last.end === i ? last.head : line.trim();
-      out.push({ line: i + 1, end: i + 1, head, under: head === line.trim() ? title : `${title}; table columns ${head}`, text: line.replace(BULLET, ''), row: true });
+      out.push({ line: i + 1, end: i + 1, head, under: head === line.trim() ? title : `${title}; table columns ${head}`, text: line.replace(BULLET, ''), row: true, aside: !!aside });
       open = null;
     } else if (item || !open) {
-      open = { line: i + 1, under: title, text: item ? line.replace(BULLET, '') : line, item: !!item, quote };
+      open = { line: i + 1, under: title, text: item ? line.replace(BULLET, '') : line, item: !!item, quote, aside: !!aside };
       out.push(open);
     } else open.text += `\n${line}`;
   });
@@ -186,15 +193,42 @@ function sentences({ line, under, text, row }) {
 }
 
 const linesOf = (summary) => summary.replace(/^\uFEFF/, '').split(/\r?\n/);
+const squeeze = (s) => s.replace(/\s+/g, ' ').trim();
+const prose = (all) => all.filter((b) => !b.heading);
 // The sentences of the summary that cite a paper.
-export const claims = (summary) => blocks(linesOf(summary)).flatMap(sentences)
-  .map((s) => ({ line: s.line, under: s.under, text: s.text.replace(/\s+/g, ' ').trim(), refs: cited(s.text) }))
+export const claims = (summary) => prose(blocks(linesOf(summary))).flatMap(sentences)
+  .map((s) => ({ line: s.line, under: s.under, text: squeeze(s.text), refs: cited(s.text) }))
   .filter((s) => s.refs.length);
+// Those that cite none and so are never audited. A table's header row and rule line say nothing by themselves.
+export const uncited = (summary) => prose(blocks(linesOf(summary))).filter((b) => !b.aside && !(b.row && b.head === b.text.trim())).flatMap(sentences)
+  .filter((s) => !cited(s.text).length && /\p{L}/u.test(s.text))
+  .map((s) => ({ line: s.line, text: squeeze(s.text) }));
+
+// The list a reader follows: each cited paper under its number, as references.md has it; more may follow an entry.
+function checkReferences(section, papers, citedRefs) {
+  if (!section) return ['summary.md has no References section: copy the entries from references.md'];
+  const listed = [];
+  for (const { line, text } of section) {
+    const item = text.replace(/^\s*(?:[-*+]|\d{1,3}[.)])\s+(?=\[)/, '').trim();
+    const mark = item.match(/^\[(\d+)\]/);
+    if (mark) listed.push({ line, n: +mark[1], text: item });
+    else if (listed.length) listed.at(-1).text += ` ${item}`;
+  }
+  const entries = new Map(papers.map((p) => [p.record.ref, squeeze(entry(p.record))]));
+  const wrong = listed.flatMap(({ line, n, text }) => {
+    const want = entries.get(n);
+    if (!want) return [`line ${line}: [${n}] is no included paper: "${squeeze(text)}"`];
+    const have = squeeze(text);
+    return have.startsWith(want) && !/^[\p{L}\p{N}]/u.test(have.slice(want.length)) ? [] : [`line ${line}: [${n}] differs from its entry in references.md: "${have}"`];
+  });
+  const missing = [...citedRefs].filter((n) => entries.has(n) && !listed.some((l) => l.n === n));
+  return [...wrong, ...missing.map((n) => `[${n}] is cited but has no entry under References`)];
+}
 
 export function checkSummary(summary, review, papers) {
   const lines = linesOf(summary);
   const problems = [];
-  const report = (line, what, text) => problems.push(`line ${line}: ${what}: "${text.replace(/\s+/g, ' ').trim()}"`);
+  const report = (line, what, text) => problems.push(`line ${line}: ${what}: "${squeeze(text)}"`);
 
   // Only the title and first heading: an included paper may well be a systematic review.
   for (const i of new Set([lines.findIndex((l) => l.trim()), lines.findIndex((l) => /^\s{0,3}#/.test(l))])) {
@@ -210,26 +244,39 @@ export function checkSummary(summary, review, papers) {
   const asked = amounts(JSON.stringify(review.question));
   const counts = [review.searches.length, records.length, records.filter(isExcluded).length, sources.size].map(String);
 
-  for (const { line, text } of blocks(lines).flatMap(sentences)) {
+  // The numbers a text states; names and labels such as "grade 3" are not among them.
+  const stated = (text, behind) => amounts(text.replace(MARK, ' ; ').replace(NAME, ' ; ').replace(LABELLED, (all, word, n) =>
+    (isLabel(word, behind) && behind.some((s) => new RegExp(`(?<![\\p{L}\\p{N}])${flat(word)} ${n}(?!\\p{N}|[.,]\\d)`, 'u').test(s.text)) ? ' ; ' : all)));
+  const all = blocks(lines);
+  const citedRefs = new Set();
+
+  // A heading is not audited, so it may state no result: no citation, and only numbers that need none.
+  const plain = new Set([...asked, ...counts, ...papers.flatMap((p) => amounts(p.record.year))]);
+  for (const { line, text } of all.filter((b) => b.heading)) {
+    const topic = `: ${review.topic}`;
+    const words = (text.endsWith(topic) ? text.slice(0, -topic.length) : text).replace(/^\d{1,2}[.)]\s+/, '');
+    if (cited(words).length || stated(words, [...sources.values()]).some((n) => !plain.has(n))) report(line, 'a heading states a result, move this into a sentence', text);
+  }
+
+  for (const { line, text } of prose(all).flatMap(sentences)) {
     const refs = cited(text);
+    for (const n of refs) citedRefs.add(n);
     const unknown = refs.filter((n) => !sources.has(n));
     for (const n of unknown) report(line, `[${n}] has no reference`, text);
     const behind = refs.flatMap((n) => sources.get(n) ?? []);
-    const bare = text.replace(MARK, ' ; ').replace(NAME, ' ; ').replace(LABELLED, (all, word, n) =>
-      (isLabel(word, behind) && behind.some((s) => new RegExp(`(?<![\\p{L}\\p{N}])${flat(word)} ${n}(?!\\p{N}|[.,]\\d)`, 'u').test(s.text)) ? ' ; ' : all));
-    const found = amounts(bare);
+    const found = stated(text, behind);
     if (!found.length) continue;
     if (refs.length && behind.length && !behind.some((s) => s.usable)) {
       report(line, `${refs.map((n) => `[${n}]`).join('')} is not extracted or UNVERIFIED and is all that is behind these numbers`, text);
       continue;
     }
-    // Without a citation only the question and this review's counts can back a number; counts come from no paper.
-    const allowed = new Set([...asked, ...(refs.length ? behind.flatMap((s) => s.numbers) : counts)]);
+    // A cited sentence says what its papers say; only one without a citation may use the question and this review's counts.
+    const allowed = new Set(refs.length ? behind.flatMap((s) => s.numbers) : [...asked, ...counts]);
     const wrong = [...new Set(found.filter((n) => !allowed.has(n)))].map((n) => {
       if (n.endsWith('%')) return allowed.has(n.slice(0, -1)) ? `${n} (found without %)` : n;
       return allowed.has(`${n}%`) ? `${n} (found only with %)` : n;
     });
     if (wrong.length) report(line, `${wrong.join(', ')} ${refs.length ? `in no verified fact of ${refs.map((n) => `[${n}]`).join('')}` : 'needs a citation'}`, text);
   }
-  return problems;
+  return [...problems, ...checkReferences(all.references, papers, citedRefs)];
 }

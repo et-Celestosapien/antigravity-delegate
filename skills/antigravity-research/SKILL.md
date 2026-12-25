@@ -16,8 +16,8 @@ On Windows run these commands with the Bash tool and single-quote `--query`: Win
 
 ## When the user sees the quota
 The user cannot see command output, and a table left in it does not exist for them. Copy the whole table, its `Before` heading unchanged, into your own reply text:
-1. **First message:** the table `start` prints, sent before you run anything else.
-2. **Approval message** (step 5): the same table again, at the top.
+1. **First message:** the table `start` prints (a resumed review: the one `finish` prints), sent before you run anything else.
+2. **Approval message** (step 4): the same table again, at the top.
 3. **End of the last reply:** the before-and-after table the last `finish` prints. It closes the reply, with nothing after it.
 
 If the review stops early (low quota, a failure, the user cancels), run `finish` anyway: it prints the table even when `summary.md` is missing. End with that table.
@@ -27,7 +27,7 @@ Write `question.json` (in `research/<topic>/`, or a temporary folder named by fu
 ```
 research start <topic> --question <question.json>
 ```
-Send the quota table now. "quota unavailable": say that instead. If the review already exists, it is being resumed: run `research list <topic>` and continue from where it stopped, without `start`.
+Send the quota table now. "quota unavailable": say that instead. If the review already exists, do not `start`: resume it (see "If it stops midway"). If the question or a rule changes, start a new topic: suggestions and decisions belong to the old one.
 
 ## 2. Search
 ```
@@ -37,7 +37,7 @@ A good query joins one bracket per concept with `AND`, synonyms inside it with `
 ```
 (TITLE:esophageal OR TITLE:oesophageal OR TITLE:"esophagogastric junction" OR TITLE:"oesophagogastric junction") AND (ABSTRACT:chemoradiotherapy OR ABSTRACT:chemoradiation) AND (ABSTRACT:"perioperative chemotherapy" OR ABSTRACT:FLOT) AND PUB_TYPE:"Randomized Controlled Trial"
 ```
-Then name a key trial you know should be there (here ESOPEC) and look for it in `research list`. If it is missing, or there are few hits, widen: drop `PUB_TYPE`, replace `TITLE:`/`ABSTRACT:` with plain terms, add synonyms, or remove the least essential concept. If the reply says `cut off`, raise `--max` (up to 500) or narrow. Run more than one query when one cannot cover the question (another for systematic reviews, one per comparator).
+Then name a key trial you know should be there (here ESOPEC) and look for it in `research list`. If it is missing, or there are few hits, widen: drop `PUB_TYPE`, replace `TITLE:`/`ABSTRACT:` with plain terms, add synonyms, or remove the least essential concept. If the reply says `cut off`, raise `--max` (up to 500) or narrow; a cut-off query you replace with a narrower one stays listed as open, which blocks nothing. Run more than one query when one cannot cover the question (another for systematic reviews, one per comparator).
 
 Then, in this order:
 1. `research websearch <topic>`: one Gemini worker looks for what was missed; a few minutes. Only papers a database confirms are added. If some lookups failed, run it again.
@@ -73,7 +73,7 @@ research screen <topic> --decisions <decisions.json> --rest
 A randomised trial that Gemini did not suggest out needs a reason no other excluded paper has: say what rules out that trial. Deal with what the reply lists as `open`: `toDecide`, and `trialsNotCovered` (relevant trials with no included paper: search for the main report, or tell the user why there is none).
 
 ## 4. Approval (once)
-Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were excluded and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply any changes with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
+Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were excluded and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
 
 ## 5. Fetch
 ```
@@ -85,7 +85,7 @@ A supplied PDF (paywalled paper):
 ```
 research fetch <topic> --paper <id> --file <paper.pdf|paper.txt>
 ```
-This puts its text into the review. A PDF text layer can lose symbols (µ, ≥) and table columns, so check its doses and tables against the PDF with the skill `antigravity-delegate:antigravity-digest`, and give the page in that paper's entry under References. A number the text layer garbled cannot be verified: leave it out and point the user to the page. Never edit the files in `papers/`; the checks compare against them.
+This puts its text into the review. A `note` that the title is not near the start means it may be another paper: check, and attach the right file. A PDF text layer can lose symbols (µ, ≥) and table columns, so check its doses and tables against the PDF with the skill `antigravity-delegate:antigravity-digest`, and give the page in that paper's entry under References. A number the text layer garbled cannot be verified: leave it out and point the user to the page. Never edit the files in `papers/`; the checks compare against them.
 
 ## 6. Extract
 ```
@@ -97,7 +97,7 @@ Up to three Gemini workers, one paper each. Each line reports how many facts pas
 
 ## 7. Read
 A quote can be copied correctly and still be read wrongly, and the script cannot tell. So before writing, open `papers/<id>.txt` and read the passage for:
-- every result with `"main": true` in `extract/<id>.json`;
+- every result on a main outcome of the question, and every result with `"main": true` (the trial's own primary outcome), in `extract/<id>.json`;
 - every fact with `"corrected": true` (it failed the first time, and the worker supplied a new one);
 - every main outcome given as "Not reported", or missing from the form: look for it in the paper;
 - every failed fact that matters.
@@ -111,7 +111,7 @@ research verify <topic>
 ```
 research tables <topic>
 ```
-writes `studies.md`, `evidence.csv`, `excluded.csv`, `references.md` and `search-log.md`. Run it again after any later change. Then write `research/<topic>/summary.md` from `studies.md`, which holds each trial's design, completion, arms, results with their populations, harms and limitations, verified values only:
+writes `studies.md`, `evidence.csv`, `excluded.csv`, `references.md` and `search-log.md` (`finish` rewrites them). Then write `research/<topic>/summary.md` from `studies.md`, which holds each trial's design, completion, arms, all results (primary ones labelled) with their populations, harms and limitations, verified values only:
 ```
 # Quick evidence review: <topic>
 ## Question
@@ -125,7 +125,7 @@ Draft: verify before clinical use.
 - What the studies show: per trial group, design, patients, results with intervals and p-values, harms. Mark preprint and abstract-only evidence.
 - Disagreements: side by side, each with its source. Do not pool or average.
 - Limits: quick review, not systematic; Europe PMC and one web search only; screening by two AI readers (Claude and Gemini), not by people; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
-- References: copy the entries from `references.md`, keeping their numbers.
+- References: copy the entries of `references.md` unchanged, with their numbers; you may add to the end of one (a page).
 
 What a trial did and did not show:
 - "No difference" only when the trial was completed and powered for that question. Otherwise "did not show a difference", with the reason (stopped early, target not reached, non-inferiority not established, a secondary outcome).
@@ -135,7 +135,9 @@ What a trial did and did not show:
 - No superlative such as "the only" or "the largest" unless a paper says so.
 
 The check:
-- **Every number needs a citation mark in its own sentence**, using the numbers in `references.md`. Give one study's numbers per sentence: with two marks in a sentence, the check cannot tell which study a number belongs to. Exception: this review's counts (searches, records found, excluded, included) go in a sentence without a mark.
+- **Every sentence that states a result or a conclusion needs a citation mark**, in the Short answer too, using the numbers in `references.md`. Only cited sentences are audited.
+- A cited sentence may hold only numbers from the cited paper's verified facts, and its year. Give one study's numbers per sentence: with two marks, the check cannot tell which study a number belongs to. This review's counts (searches, records found, excluded, included) and numbers that are only in the question go in a sentence without a mark.
+- A heading states no result: no citation mark, and no number but a label, a year of a paper, or one an uncited sentence could hold.
 - Write numbers as the papers print them: no calculated differences, conversions or rounding. Never spell a result in words to get past the check.
 - Square brackets are for citation marks only, such as [1], [2, 3] or [1-3].
 - Keep search dates out; they are in `search-log.md`.
@@ -146,12 +148,12 @@ research finish <topic>
 research audit <topic>
 research finish <topic>
 ```
-1. `finish` checks that each number is in a verified fact of the paper cited. Fix the summary (or the form, then `verify` and `tables`) and rerun until it is clean. It does not show that a sentence says what the paper says.
+1. `finish` rewrites the files of step 8, then checks the numbers, the headings and the reference entries. Fix the summary (or the form, then `verify`) and rerun until it is clean. It does not show that a sentence says what the paper says.
 2. `audit`: for each cited paper one Gemini worker judges the sentences that cite it and names up to 2 omissions. It prints what is not plainly supported, by summary line. Each worker sees one paper only, so check sentences that compare or count studies ("the one trial that ...", "all trials ...") against `studies.md` yourself.
 3. Judge each finding and omission against the passage in `papers/<id>.txt`: Gemini can be wrong, and `Quote not found` means it may have made the passage up. Correct the summary where the paper bears it out.
-4. `finish` again, until it is clean. It also names sentences not yet audited (run `audit` again: only changed sentences are judged) and included papers never cited (use them or name them under Limits).
+4. `finish` again, until it is clean. Its other lines are not failures, and each needs a look: an `audit finding still open`; a sentence `not cited, so not audited` outside Question and Limits (cite it if it states a result or conclusion); sentences not yet audited (run `audit` again: only changed sentences are judged); included papers never cited (use them or name them under Limits).
 
-The last reply gives the short answer, the file locations, what could not be verified or read, that it is a draft to verify before clinical use, and then the quota table from the last `finish`, last.
+Every audit finding still listed is either corrected or explained in the last reply. The last reply gives the short answer, the file locations, what could not be verified or read, that it is a draft to verify before clinical use, and then the quota table from the last `finish`, last.
 
 ## If it stops midway
-Run the same command again: state is saved and finished papers are kept. In a new session, start with `research list <topic>`.
+Run the same command again: state is saved and finished papers are kept. In a new session, run `research finish <topic>` first and send its quota table (it works without `summary.md`, and its problems can wait), then `research list <topic>`, and continue from where it stopped.

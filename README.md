@@ -45,7 +45,7 @@ When a delegation starts and the last check is over a day old, the launcher asks
 | | |
 |---|---|
 | Runs | `agy`, `git` and the check commands Claude lists, on your machine as you. One Claude Code hook at session start, which only prints a short instruction and only if you turned automatic use on |
-| Sends to Google, through your own `agy` sign-in | the packet, and whatever the worker reads in its worktree (or in the PDFs you ask it to digest). For an evidence review: the question, web search terms and the text of each paper read |
+| Sends to Google, through your own `agy` sign-in | the packet, and whatever the worker reads in its worktree (or in the PDFs you ask it to digest). For an evidence review: the question, web search terms, the abstracts, the text of each paper read and the sentences of the summary |
 | Sends to Europe PMC (`www.ebi.ac.uk`) | for an evidence review: search terms and the identifiers of papers looked up or downloaded |
 | Fetches | OpenRouter's public model list, at most once a day. The request contains nothing about you |
 | Stores in `~/.agy-delegate/` | model data, settings, and a log of outcomes (project and task names, model, sizes, timings) with no code or prompts |

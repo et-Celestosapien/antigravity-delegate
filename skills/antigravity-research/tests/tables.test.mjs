@@ -51,13 +51,15 @@ function sandbox(t, { records, forms = { 'MED-1': form(), 'MED-2': form2() }, pa
     const [head, ...rows] = read(path).slice(1).split('\r\n').filter(Boolean).map((l) => l.slice(1, -1).split('","').map((c) => c.replaceAll('""', '"')));
     return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
   };
-  const finish = async (summary, env) => {
+  // The summary with the entries of references.md under it, unless it lists its own.
+  const summary = (text) => put('summary.md', /^## References/m.test(text) ? text : `${text}\n## References\n\n${read('references.md').replace(/^# References\n\n/, '')}`);
+  const finish = async (text, env) => {
     const made = await run('tables');
     assert.equal(made.code, 0, made.err);
-    put('summary.md', summary);
+    summary(text);
     return run('finish', env);
   };
-  return { root, dir, run, read, put, state, csv, finish };
+  return { root, dir, run, read, put, state, csv, finish, summary };
 }
 
 test('toCsv: BOM, quoting, formulas guarded, negative numbers left alone', () => {
@@ -109,7 +111,7 @@ describe('commands', { concurrency: true }, () => {
     assert.deepEqual(text.match(/^##+ .*$/gm), ['## NEO [1] [3]', '### [1] Trial A (2021)', '### [3] Trial C (2021)', '## [2]', '### [2] Trial B (2021)']);
     const [one, three, two] = text.split(/^### /m).slice(1);
     for (const line of ['Text: full text; 2 table(s) missing', 'Design: Not reported', 'Population: adults ≥65 years', 'Randomised: 120', 'Completion: Not reported', 'Follow-up: Not reported',
-      'Arm: drug: n=120; UNVERIFIED', 'Result: Survival, median; drug vs placebo; all randomised: 49.4 vs 24.0 months, p<0.001', 'Harm: Death: 120', 'Limitation: none extracted']) assert.ok(one.includes(`- ${line}\n`), one);
+      'Arm: drug: n=120; UNVERIFIED', 'Result (primary): Survival, median; drug vs placebo; all randomised: 49.4 vs 24.0 months, p<0.001', 'Harm: Death: 120', 'Limitation: none extracted']) assert.ok(one.includes(`- ${line}\n`), one);
     assert.match(three, /UNVERIFIED: not extracted: no text/);
     assert.match(two, /- Text: abstract only; preprint\n[\s\S]*- Limitation: surgery alone\n/);
   });
@@ -195,9 +197,10 @@ describe('commands', { concurrency: true }, () => {
     const s = sandbox(t);
     const r = await s.finish(`# Quick evidence review: 2 drugs
 
-## Findings 2019
+## Findings 2021
 
-1. In adults ≥18 years, median survival was 49.4 months with drug vs. 24.0 months with placebo (p<0.001) [1].
+The question is about adults ≥18 years.
+1. Median survival was 49.4 months with drug vs. 24.0 months with placebo (p<0.001) [1].
 2. Surgery alone gave 31.5 months (2021) [2].
 
 - 120 patients were randomised in NCT01726452 and JCOG1109 [1].
@@ -210,10 +213,6 @@ describe('commands', { concurrency: true }, () => {
 
 The change was -3.2 points [1]. Both used 5-FU and CD8 staining [1-2].
 From 1 search, 2 papers were found and 2 included.
-
-## References
-
-[1] Müller A. Trial A. 2021;12:345.
 `);
     assert.deepEqual(problems(r.out), [], r.out);
     assert.equal(r.code, 0, r.err);
@@ -311,14 +310,15 @@ A search found more.
 
   test('finish: says whether the present sentences were audited and which papers are never cited', async (t) => {
     const s = await auditSandbox(t, one([judged(1)]), { records: [record('MED-1'), record('MED-2', { text: 'abstract' })] });
-    s.put('summary.md', '# R\n\nSurvival was 49.4 months [1].\n');
+    await s.run('tables');
+    s.summary('# R\n\nSurvival was 49.4 months [1].\n');
     const before = await s.run('finish');
     assert.equal(before.code, 0, before.out);
     assert.match(before.out, /^audit: not run on the present sentences of \[1\]/m);
     assert.match(before.out, /^not cited in summary\.md: \[2\] MED-2$/m);
     await s.audit();
     assert.match((await s.run('finish')).out, /^audit: run on the present sentences$/m);
-    s.put('summary.md', '# R\n\nMedian survival was 49.4 months [1].\n');
+    s.summary('# R\n\nMedian survival was 49.4 months [1].\n');
     assert.match((await s.run('finish')).out, /^audit: not run/m);
   });
 
@@ -365,7 +365,7 @@ with drug [1].
     const bad = await s.finish('# R\n\nA 2021 trial of adults ≥18 reported this [2].\n');
     assert.equal(bad.code, 1);
     assert.match(problems(bad.out)[0], /^line 3: \[2\] .*not extracted or UNVERIFIED/);
-    s.put('summary.md', '# R\n\nTwo trials from 2021 agree [1][2].\nTrial B had no numbers [2].\n');
+    s.summary('# R\n\nTwo trials from 2021 agree [1][2].\nTrial B had no numbers [2].\n');
     assert.equal((await s.run('finish')).code, 0);
   });
 
@@ -374,7 +374,7 @@ with drug [1].
     const bad = await s.finish('# A systematic review of drugs\n\nText.\n');
     assert.equal(bad.code, 1);
     assert.match(problems(bad.out)[0], /^line 1: .*systematic/);
-    s.put('summary.md', '# Quick review (not a systematic review)\n\n## Evidence\n\nOne systematic review agrees [1].\n');
+    s.summary('# Quick review (not a systematic review)\n\n## Evidence\n\nOne systematic review agrees [1].\n');
     assert.equal((await s.run('finish')).code, 0);
   });
 
@@ -385,7 +385,7 @@ with drug [1].
     assert.equal(none_.code, 1);
     assert.match(none_.out, /summary\.md/);
     assert.match(none_.out, /\| Quota \| Before \| After \|/);
-    s.put('summary.md', '# R\n\nNothing to add.\n');
+    s.summary('# R\n\nNothing to add.\n');
     const r = await s.run('finish', { FAKE_GEMINI: 'unreadable' });
     assert.equal(r.code, 0, r.err);
     assert.match(r.out.trim(), /quota unavailable$/);
@@ -400,6 +400,99 @@ with drug [1].
     assert.equal(found.length, expected.length, `${body}\n${r.out}`);
     expected.forEach((e, i) => assert.match(found[i], e, body));
   };
+
+  test('finish: a number of the question does not back a cited sentence', async (t) => {
+    await check(t, 'The trial enrolled adults ≥18 [1].', [/: ≥18 in no verified fact of \[1\]/]);
+    await check(t, 'The question names adults ≥18 years.', []);
+  });
+
+  test('finish: a heading holds no citation and no result', async (t) => {
+    await check(t, '### Survival was 99.9 months with drug [1]', [/^line 3: .*heading.*move this into a sentence/]);
+    await check(t, '## Survival 77 months', [/^line 3: .*move this into a sentence/]);
+    await check(t, '## Drug is better [1]', [/move this into a sentence/]);
+    await check(t, '## 3. Adults ≥18 years\n### NEO-X 2 and grade 3 (2021)\n## Review: a', []);
+  });
+
+  test('finish: the reference list holds the entries of references.md', async (t) => {
+    const s = sandbox(t);
+    await s.run('tables');
+    const [one, two] = s.read('references.md').split('\n\n').slice(1).map((e) => e.trim());
+    const body = '# R\n\nSurvival was 49.4 months [1].\n';
+    const finish = async (text) => { s.put('summary.md', text); return s.run('finish'); };
+    const wrapped = await finish(`${body}\n## References\n\n- ${one.replace('. J Test', '.\n  J  Test')}, p. 4\n${two}\n`);
+    assert.equal(wrapped.code, 0, wrapped.out);
+    const none_ = await finish(body);
+    assert.equal(none_.code, 1);
+    assert.match(none_.out, /no References section/);
+    const bad = await finish(`${body}\n## References\n\n[1] Smith J. Another paper entirely. Lancet. 1999.\n\n[7] Invented.\n`);
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /^line 7: \[1\] differs from its entry in references\.md/m);
+    assert.match(bad.out, /^line 9: \[7\] is no included paper/m);
+    const missing = await finish(`${body}\n## References\n\n${two}\n`);
+    assert.match(missing.out, /\[1\] is cited but has no entry under References/);
+  });
+
+  test('studies.md: results that are not the primary outcome are there too', async (t) => {
+    const [primary] = form().results;
+    const results = [primary, { ...primary, outcome: 'Response', main: false }];
+    const s = sandbox(t, { forms: { 'MED-1': form({ results }), 'MED-2': form2() } });
+    await s.run('tables');
+    assert.match(s.read('studies.md'), /^- Result \(primary\): Survival, [^\n]*\n- Result: Response, /m);
+  });
+
+  test('finish: rebuilds the files, so none is stale', async (t) => {
+    const s = sandbox(t);
+    assert.equal((await s.run('tables')).code, 0);
+    s.summary('# R\n\nIt had 120 patients [1].\n');
+    const changed = form({ follow_up: fact('61 months', 'follow-up was 61 months') });
+    changed.results[0].finding = fact('24.0 months', '24.0 months with placebo');
+    s.put('extract/MED-1.json', changed);
+    s.put('evidence.csv', 'old');
+    assert.equal((await s.run('finish')).code, 0);
+    assert.equal(s.csv('evidence.csv')[0].finding, '24.0 months');
+    assert.match(s.read('studies.md'), /24\.0 months/);
+  });
+
+  test('finish: lists audit findings that are still open', async (t) => {
+    const s = await auditSandbox(t, one([judged(1, 'wrong'), judged(2, 'supported', 'nobody ever wrote this')]), { records: [record('MED-1'), record('MED-2', { text: 'none' })] });
+    s.summary('# R\n\nSurvival was 49.4 months [1]. The trial had 120 patients [1].\n');
+    await s.audit();
+    const r = await s.run('finish');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /^audit finding still open, line 3 \[1\]: wrong$/m);
+    assert.match(r.out, /^audit finding still open, line 3 \[1\]: supported, quote not found$/m);
+    s.summary('# R\n\nThe trial had 120 randomised patients [1].\n');
+    assert.doesNotMatch((await s.run('finish')).out, /still open/);
+  });
+
+  test('finish: names the sentences that cite nothing, outside Question, Limits and References', async (t) => {
+    const s = sandbox(t);
+    const r = await s.finish(`# Review
+
+## Question
+Does the drug work?
+
+## Short answer
+The drug does not prolong survival and is dangerous.
+
+| Study | Verdict |
+|---|---|
+| Trial A | harmful |
+
+## Limits
+One search only.
+### Missing data
+Some tables are images.
+`);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(r.out.split('\n').filter((l) => l.startsWith('not cited, so')), ['not cited, so not audited: line 7: "The drug does not prolong survival and is dangerous."', 'not cited, so not audited: line 11: "| Trial A | harmful |"']);
+    assert.match(r.out, /^audit: nothing cited$/m);
+  });
+
+  test('audit: two answers for one statement are none', async (t) => {
+    const s = await auditSandbox(t, one([judged(1), judged(1, 'wrong'), judged(2)]));
+    assert.match((await s.audit()).out, /MED-1: failed: the worker did not judge every statement/);
+  });
 
   test('finish: a sentence ends at a full stop whatever comes next', async (t) => {
     for (const next of ['pCR favoured drug [2].', 'mRNA was measured [2].', '≥ half responded [2].', '[2] agreed.', '"so" did others [2].']) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-d
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
-import { buildTables, checkSummary, claims, included } from './tables.mjs';
+import { buildTables, checkSummary, claims, included, uncited } from './tables.mjs';
 import { paperText, quoteFault } from './text.mjs';
 import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
 
@@ -27,9 +27,10 @@ research fetch <topic> --paper <id> --file <path.pdf|path.txt>
 research websearch <topic>
 research extract <topic>
 research verify <topic>
-research tables <topic>
+research tables <topic>                              writes studies.md, evidence.csv, excluded.csv, references.md, search-log.md
 research audit <topic>                               Gemini checks the cited sentences of summary.md against each paper
-research finish <topic>                              checks summary.md; names unaudited sentences and uncited papers`;
+research finish <topic>                              rewrites those files and checks summary.md; names open audit findings,
+                                                     uncited or unaudited sentences and papers never cited`;
 const MAX_INCLUDED = 30;
 const STATUSES = ['candidate', 'included', 'excluded'];
 const VAGUE = /low(er)?[\s-]*priority|not\s+directly\s+relevant|less\s+relevant|quick\s+review/i;
@@ -51,14 +52,42 @@ export function load(topic) {
   return readJsonFile(file);
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function writeJson(file, value) {
-  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2));
-  renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value, null, 2));
+  for (let tries = 1; ; tries++) {
+    try { return renameSync(tmp, file); } catch (error) {
+      if (tries === 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      pause(10 * tries); // Windows: a reader or a scanner holds the file for a moment
+    }
+  }
+}
+const save = (review) => writeJson(join(folder(review.topic), 'review.json'), review);
+
+// One writer of review.json at a time. `work` is synchronous: never a network request or a worker run in here.
+function locked(topic, work) {
+  const lock = join(folder(topic), 'review.lock');
+  const remove = () => rmSync(lock, { recursive: true, force: true, maxRetries: 5 });
+  for (const end = Date.now() + 10_000; ; pause(20 + 30 * Math.random())) {
+    try { mkdirSync(lock); break; } catch (error) {
+      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error; // EPERM: Windows, while it is being removed
+    }
+    // A killed command leaves its lock behind.
+    // shortcut: two commands that find the same stale lock in the same instant could both get in; name an owner in it if that is ever seen
+    try { if (Date.now() - statSync(lock).mtimeMs > 30_000) remove(); } catch { /* gone already */ }
+    if (Date.now() > end) fail(`another command is still writing ${folder(topic)}: run this one again (a lock left behind is taken over after 30 seconds)`);
+  }
+  try { return work(); } finally { remove(); }
 }
 
-export function save(review) {
-  writeJson(join(folder(review.topic), 'review.json'), review);
-}
+// Load, change and save; nothing is saved when `change` throws.
+const update = (topic, change) => locked(topic, () => {
+  const review = load(topic);
+  const result = change(review);
+  save(review);
+  return result;
+});
 
 // Links and Windows short names (CELEST~1) are resolved on both sides. macOS also has /tmp besides tmpdir().
 function temporary(path) {
@@ -73,12 +102,13 @@ function start(topic, o) {
   const dir = folder(topic);
   if (!o.question) fail('--question <file> is required');
   if (!o.anywhere && temporary(process.cwd())) fail('this is a temporary folder, the user would not find the review: run start from the user\'s project folder (--anywhere to use this one)');
-  if (existsSync(join(dir, 'review.json'))) fail(`review "${topic}" already exists: use another topic`);
+  const taken = () => existsSync(join(dir, 'review.json')) && fail(`review "${topic}" already exists: use another topic`);
+  taken();
   const question = readJsonFile(o.question);
   const quota = readQuota();
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, '.gitignore'), 'papers/\n');
-  save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} });
+  locked(topic, () => { taken(); save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} }); });
   const where = `review folder: ${resolve(dir)}`;
   if (!quota) return `quota unavailable\n\n${where}`;
   return ['| Quota | Before | Resets |', '|---|---|---|',
@@ -100,17 +130,16 @@ function add(review, records, foundBy) {
   return added;
 }
 
-// Commands that wait for the network load the review again afterwards: another one may have saved meanwhile.
 async function searchCommand(topic, o) {
   load(topic);
   const max = Number(o.max ?? 100);
   if (!o.query) fail('--query is required');
   if (!Number.isInteger(max) || max < 1) fail('--max must be a positive whole number');
   const { hits, records } = await search(o.query, max);
-  const review = load(topic);
-  const added = add(review, records, `search: ${o.query}`);
-  review.searches.push({ query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
-  save(review);
+  const added = update(topic, (review) => {
+    review.searches.push({ query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
+    return add(review, records, `search: ${o.query}`);
+  });
   return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken; ${SEE_REST}` } : {}) };
 }
 
@@ -130,10 +159,10 @@ async function cited(topic, o) {
     return matches;
   });
   for (const r of records) matched.delete(r.id);
-  const review = load(topic);
-  const added = add(review, records, `cited: ${paper.id}`);
-  review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
-  save(review);
+  const added = update(topic, (review) => {
+    review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
+    return add(review, records, `cited: ${paper.id}`);
+  });
   return { listed, noId, titleNotMatched, notFound: matched.size, taken: records.length, added };
 }
 
@@ -234,13 +263,10 @@ function disputes(review, topic) {
   const trials = excluded.filter((r) => r.decidedBy !== 'suggestion' && typeOf(r) === 'RCT');
   const tally = {};
   for (const r of excluded) { const rule = ruleOf(r, r.reason); tally[rule] = (tally[rule] ?? 0) + 1; }
-  const unread = trials.filter((r) => !r.suggestion).map((r) => r.id);
-  const split = trials.filter((r) => r.suggestion && r.suggestion.verdict !== 'exclude' && tally[ruleOf(r, r.reason)] > 1);
-  const more = (list) => (list.length > 10 ? '; ...' : '');
-  return [
-    unread.length && `${unread.length} randomised trial(s) have no suggestion yet (${unread.slice(0, 10).join(', ')}${more(unread)}): run suggest ${topic} first`,
-    split.length && `${split.length} randomised trial(s) Gemini does not exclude share their reason with another excluded paper: ${split.slice(0, 10).map((r) => `${r.id} ${short(r.title)} (Gemini: ${r.suggestion.verdict}: ${clip(r.suggestion.reason, 80)})`).join('; ')}${more(split)}. Read the abstract (list ${topic} --paper <id>), then include it or give it a reason of its own that names the rule it breaks`,
-  ].filter(Boolean);
+  // No suggestion counts as a disagreement: the worker may never give one.
+  const split = trials.filter((r) => r.suggestion?.verdict !== 'exclude' && tally[ruleOf(r, r.reason)] > 1);
+  const why = ({ suggestion: s }) => (s ? `Gemini: ${s.verdict}: ${clip(s.reason, 80)}` : `no suggestion: run suggest ${topic}`);
+  return split.length ? [`${split.length} randomised trial(s) Gemini has not excluded share their reason with another excluded paper: ${split.slice(0, 10).map((r) => `${r.id} ${short(r.title)} (${why(r)})`).join('; ')}${split.length > 10 ? '; ...' : ''}. Read the abstract (list ${topic} --paper <id>), then include it or give it a reason of its own that names the rule it breaks`] : [];
 }
 
 // Trials Gemini saw as relevant that no included paper stands for, by group, registration number or title.
@@ -263,10 +289,14 @@ function notCovered(review) {
 }
 
 function screen(topic, o) {
-  const review = load(topic);
+  load(topic);
   if (!o.decisions) fail('--decisions <file> is required');
   const decisions = readJsonFile(o.decisions);
   if (!Array.isArray(decisions)) fail('the decisions file must hold a list');
+  return update(topic, (review) => decide(review, topic, decisions, o.rest));
+}
+
+function decide(review, topic, decisions, rest) {
   const problems = []; const vague = [];
   for (const { id, include, reason, group } of decisions) {
     const record = Object.hasOwn(review.records, id) ? review.records[id] : null;
@@ -280,7 +310,7 @@ function screen(topic, o) {
   const count = Object.values(review.records).filter((r) => r.status === 'included').length;
   if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
   let bySuggestion = 0;
-  if (o.rest) {
+  if (rest) {
     for (const r of Object.values(review.records)) {
       if (r.status !== 'candidate' || r.suggestion?.verdict !== 'exclude') continue;
       Object.assign(r, { status: 'excluded', reason: r.suggestion.reason, decidedBy: 'suggestion' });
@@ -289,12 +319,11 @@ function screen(topic, o) {
   }
   problems.push(...disputes(review, topic));
   if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
-  save(review);
   const toDecide = Object.values(review.records).filter((r) => r.status === 'candidate').map((r) => r.id);
   const trials = notCovered(review);
   return {
-    decided: decisions.length, ...(o.rest ? { excludedBySuggestion: bySuggestion } : {}), included: count,
-    open: { ...stillOpen(review), ...(o.rest && toDecide.length ? { toDecide } : {}), ...(trials.length ? { trialsNotCovered: trials } : {}) },
+    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), included: count,
+    open: { ...stillOpen(review), ...(rest && toDecide.length ? { toDecide } : {}), ...(trials.length ? { trialsNotCovered: trials } : {}) },
   };
 }
 
@@ -323,12 +352,18 @@ async function fetchPapers(topic, o) {
     if (type !== '.pdf' && type !== '.txt') fail('--file must be a .pdf or .txt');
     const text = type === '.pdf' ? pdfText(o.file) : readFileSync(o.file, 'utf8');
     if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
-    // A form made from the earlier file would count as finished.
-    if (!existsSync(file(record)) || readFileSync(file(record), 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
-    writeFileSync(file(record), text);
-    Object.assign(record, { text: 'pdf', imageTables: 0 });
-    save(review);
-    return { stored: record.id, characters: text.length };
+    update(topic, (now) => {
+      // A form made from the earlier file would count as finished.
+      if (!existsSync(file(record)) || readFileSync(file(record), 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
+      writeFileSync(file(record), text);
+      Object.assign(now.records[record.id], { text: 'pdf', imageTables: 0 });
+    });
+    // A note, not a refusal: a PDF text layer can be poor.
+    const plain = (s) => words(s.normalize('NFKD').replace(/\p{M}/gu, '')).filter((w) => w.length >= 4);
+    const head = new Set(plain(text.slice(0, 5000)));
+    const title = plain(record.title);
+    const other = title.filter((w) => !head.has(w)).length > title.length / 2;
+    return { stored: record.id, characters: text.length, ...(other ? { note: `most words of the title are not near the start of the file: check that this file is ${record.id}, "${record.title}"` } : {}) };
   }
 
   const done = { full: [], abstract: [], none: [], pdf: [], missingTables: [], failed: [] };
@@ -346,14 +381,14 @@ async function fetchPapers(topic, o) {
         full = article(await fullText(r.pmcid));
       } catch (error) { done.failed.push({ id: r.id, error: `run fetch again: ${error.message}` }); continue; }
     }
-    const now = load(topic);
-    const paper = now.records[r.id];
-    if (paper.text !== 'pdf') { // a file attached meanwhile wins
-      Object.assign(paper, { text: full ? 'full' : paper.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
-      if (paper.text !== 'none') writeFileSync(file(paper), full?.text ?? `${paper.title}\n${paper.abstract}`);
-      save(now);
-    }
-    report(paper, link);
+    report(update(topic, (now) => {
+      const paper = now.records[r.id];
+      if (paper.text !== 'pdf') { // a file attached meanwhile wins
+        Object.assign(paper, { text: full ? 'full' : paper.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
+        if (paper.text !== 'none') writeFileSync(file(paper), full?.text ?? `${paper.title}\n${paper.abstract}`);
+      }
+      return paper;
+    }), link);
   }
   if (done.failed.length) {
     console.error(`research: ${done.failed.length} paper(s) failed, ${done.failed[0].id}: ${done.failed[0].error}`);
@@ -386,15 +421,15 @@ async function websearch(topic) {
       if (record) records.push(record); else unmatched.push({ title: paper.title, doi: paper.doi, pmid: paper.pmid, reason: 'no database record' });
     } catch (e) { failed.push({ title: paper.title, error: e.message }); }
   }
-  // Read again: the review may have changed while the worker ran.
-  const review = load(topic);
-  const added = records.filter((r) => !review.records[r.id]).map((r) => r.id);
-  add(review, records, 'websearch');
-  const key = (u) => `${u.title} ${u.doi} ${u.pmid}`.toLowerCase();
-  const listed = new Set(review.unmatched.map(key));
-  for (const u of unmatched) if (!listed.has(key(u))) { listed.add(key(u)); review.unmatched.push(u); }
-  review.searches.push({ query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
-  save(review);
+  const added = update(topic, (review) => {
+    const fresh = records.filter((r) => !review.records[r.id]).map((r) => r.id);
+    add(review, records, 'websearch');
+    const key = (u) => `${u.title} ${u.doi} ${u.pmid}`.toLowerCase();
+    const listed = new Set(review.unmatched.map(key));
+    for (const u of unmatched) if (!listed.has(key(u))) { listed.add(key(u)); review.unmatched.push(u); }
+    review.searches.push({ query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
+    return fresh;
+  });
   if (failed.length) {
     console.error(`research: ${failed.length} paper(s) could not be looked up, run websearch again: ${failed[0].error}`);
     process.exitCode = 1;
@@ -459,10 +494,9 @@ async function suggest(topic) {
   const notes = []; const failed = [];
   await lanes(queue, 'suggest', failed, async ({ records }, model) => {
     const { found, invented } = await suggestRecords({ question: before.question, records, model });
-    // Read again: the review may have changed while the worker ran.
-    const review = load(topic);
-    for (const [id, suggestion] of found) if (review.records[id]) review.records[id].suggestion = suggestion;
-    save(review);
+    update(topic, (review) => {
+      for (const [id, suggestion] of found) if (review.records[id]) review.records[id].suggestion = suggestion;
+    });
     const left = records.filter((r) => !found.has(r.id)).map((r) => r.id);
     if (left.length) failed.push(`${left.join(', ')}: left out by the worker, run suggest again`);
     if (invented.length) notes.push(`ignored ids that were not asked for: ${invented.join(', ')}`);
@@ -521,15 +555,21 @@ function gather(topic, review) {
   });
 }
 
-function tables(topic) {
-  const review = load(topic);
+function rebuild(topic) {
   // A number once given stays, so citations in a written summary keep pointing at the same paper.
-  let last = Math.max(0, ...Object.values(review.records).map((r) => r.ref ?? 0));
-  for (const record of included(review)) record.ref ??= ++last;
-  save(review);
+  const review = update(topic, (now) => {
+    let last = Math.max(0, ...Object.values(now.records).map((r) => r.ref ?? 0));
+    for (const record of included(now)) record.ref ??= ++last;
+    return now;
+  });
   const papers = gather(topic, review);
   const files = buildTables(review, papers);
   for (const [name, content] of Object.entries(files)) writeFileSync(join(folder(topic), name), content);
+  return { review, papers, files };
+}
+
+function tables(topic) {
+  const { papers, files } = rebuild(topic);
   return [`wrote ${Object.keys(files).join(', ')} in ${folder(topic)}`,
     ...papers.filter((p) => p.why).map((p) => `not extracted: [${p.record.ref}] ${p.record.id}: ${p.why}`)].join('\n');
 }
@@ -551,6 +591,9 @@ function auditState(topic, record, mine) {
   const done = !judge.length && JSON.stringify(saved?.sentences) === JSON.stringify(sentences);
   return { text, paper, saved, sentences, judge, done };
 }
+
+// A finding stands until the paper is judged to support the sentence with a passage that is in it.
+const openFinding = (f, text) => f.verdict !== 'supported' || !!quoteFault(f.quote, text);
 
 // The summary's citing sentences by reference number.
 function citing(topic) {
@@ -596,7 +639,7 @@ async function audit(topic) {
       checked.add(keyOf(s));
       // "not in this paper" may come without a quote; any other verdict is only as good as its quote.
       const unquoted = !f.quote.trim() && f.verdict === 'not in this paper';
-      if (f.verdict === 'supported' && !quoteFault(f.quote, text)) continue;
+      if (!openFinding(f, text)) continue;
       out.push({ line: s.line, text: `line ${s.line} [${record.ref}]: ${f.verdict}: ${f.reason.replace(/\s+/g, ' ')}${unquoted ? '' : ` ${quoted(f.quote)}`}\n  ${s.text}` });
     }
     if (done) left.push(...saved.omissions.map((o) => `omission [${record.ref}]: ${o.what.replace(/\s+/g, ' ')} ${quoted(o.quote)}`));
@@ -607,29 +650,46 @@ async function audit(topic) {
 }
 
 // Told by finish, never a failure: Claude may have good reasons.
-function notes(topic, review, byRef) {
-  const stale = included(review).filter((r) => {
-    if (!byRef.has(r.ref)) return false;
-    try { return !auditState(topic, r, byRef.get(r.ref)).done; } catch { return true; }
-  });
-  const uncited = included(review).filter((r) => !byRef.has(r.ref));
-  return [stale.length ? `audit: not run on the present sentences of ${stale.map((r) => `[${r.ref}]`).join(', ')}: run audit ${topic}` : 'audit: run on the present sentences',
-    ...(uncited.length ? [`not cited in summary.md: ${uncited.map((r) => `[${r.ref}] ${r.id}`).join(', ')}`] : [])];
+function notes(topic, review, byRef, summaryText) {
+  const stale = []; const open = [];
+  for (const r of included(review)) {
+    const mine = byRef.get(r.ref);
+    if (!mine) continue;
+    try {
+      const { done, saved, text } = auditState(topic, r, mine);
+      if (!done) stale.push(r);
+      for (const s of mine) {
+        const f = saved?.findings[keyOf(s)];
+        if (f && openFinding(f, text)) open.push({ line: s.line, text: `audit finding still open, line ${s.line} [${r.ref}]: ${f.verdict}${f.verdict === 'supported' ? ', quote not found' : ''}` });
+      }
+    } catch { stale.push(r); }
+  }
+  const never = included(review).filter((r) => !byRef.has(r.ref));
+  return [...open.sort((a, b) => a.line - b.line).map((f) => f.text),
+    ...uncited(summaryText).map((s) => `not cited, so not audited: line ${s.line}: "${s.text}"`),
+    !byRef.size ? 'audit: nothing cited' : stale.length ? `audit: not run on the present sentences of ${stale.map((r) => `[${r.ref}]`).join(', ')}: run audit ${topic}` : 'audit: run on the present sentences',
+    ...(never.length ? [`not cited in summary.md: ${never.map((r) => `[${r.ref}] ${r.id}`).join(', ')}`] : [])];
 }
 
 function finish(topic) {
-  const review = load(topic);
+  const { quotaBefore } = load(topic);
   const file = join(folder(topic), 'summary.md');
-  const problems = !existsSync(file) ? [`summary.md is missing from ${folder(topic)}`]
-    : included(review).some((r) => !r.ref) ? ['an included paper has no reference number: run tables again']
-      : checkSummary(readFileSync(file, 'utf8'), review, gather(topic, review));
-  const quota = quotaTable(review.quotaBefore, readQuota());
+  let problems; let also = [];
+  // Whatever goes wrong, the quota table is printed.
+  try {
+    const { review, papers } = rebuild(topic);
+    if (!existsSync(file)) problems = [`summary.md is missing from ${folder(topic)}`];
+    else {
+      const summaryText = readFileSync(file, 'utf8');
+      problems = checkSummary(summaryText, review, papers);
+      also = notes(topic, review, citing(topic), summaryText);
+    }
+  } catch (error) { problems = [`finish could not check, run it again: ${oneLine(error)}`]; }
+  const quota = quotaTable(quotaBefore, readQuota());
   if (problems.length) {
     console.error(`research: summary.md has ${problems.length} problem(s)`);
     process.exitCode = 1;
   }
-  const byRef = citing(topic);
-  const also = byRef && included(review).every((r) => r.ref) ? notes(topic, review, byRef) : [];
   return [...(problems.length ? problems : ['summary.md: citations and numbers check out']), ...also, '', ...quota].join('\n');
 }
 
