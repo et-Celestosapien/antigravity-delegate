@@ -38,6 +38,7 @@ const server = createServer(async (req, res) => {
     return send({ ...(at ? {} : { totalCount: STUDIES.length }), studies: STUDIES.slice(at, at + 1), ...(at + 1 < STUDIES.length ? { nextPageToken: String(at + 1) } : {}) });
   }
   if (url.pathname === '/search') return send({ hitCount: europe.length, nextCursorMark: '*', resultList: { result: europe } });
+  if (/\/(references|citations)$/.test(url.pathname)) return send({ hitCount: 0 });
   return send('no', 404);
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -164,12 +165,40 @@ test('RIS: any line ending, BOM, repeated tags, missing ER, nothing dropped in s
   }
 });
 
-test('ids: the DOI, else title, year and first author', () => {
-  const ris = (...lines) => parseExport(['TY  - JOUR', ...lines, 'ER  - '].join('\n')).records[0].id;
-  const a = ris('TI  - Same', 'PY  - 2020', 'AU  - Doe, J.');
-  assert.equal(ris('T1  - SAME', 'Y1  - 2020', 'A1  - Doe, J.'), a);
-  assert.notEqual(ris('TI  - Same', 'PY  - 2021', 'AU  - Doe, J.'), a);
-  assert.equal(ris('TI  - One', 'DO  - 10.1000/X'), ris('TI  - Two', 'DO  - doi: 10.1000/x.'));
+const risOf = (...lines) => ['TY  - JOUR', ...lines, 'ER  - ', ''].join('\n');
+const idOf = (...lines) => parseExport(risOf(...lines)).records[0].id;
+
+test('ids: only an identical record repeats one', () => {
+  const lines = ['TI  - Same', 'PY  - 2020', 'AU  - Doe, J.', 'JO  - Lancet', 'AB  - final 400 pts'];
+  const a = idOf(...lines);
+  assert.equal(idOf('T1  - SAME', 'Y1  - 2020', 'A1  - Doe, J.', 'T2  - Lancet', 'N2  - final 400 pts'), a);
+  for (const [i, other] of ['TI  - Other', 'PY  - 2021', 'AU  - Roe, R.', 'JO  - Lancet Supplement', 'AB  - interim 40 pts'].entries())
+    assert.notEqual(idOf(...lines.with(i, other)), a, other);
+  assert.notEqual(idOf(...lines, 'DO  - 10.1000/x'), a);
+  // One supplement DOI for many abstracts.
+  assert.notEqual(idOf('TI  - One', 'DO  - 10.1000/x'), idOf('TI  - Two', 'DO  - 10.1000/x'));
+  assert.notEqual(idOf('DO  - 10.1000/x'), idOf('DO  - 10.1000/y'));
+});
+
+test('a registry entry has no journal; a paper that names its registration is a paper', () => {
+  const link = 'UR  - https://clinicaltrials.gov/study/NCT02928406';
+  const paper = parseExport(risOf('TI  - Abstract A', 'JO  - Lancet', link)).records[0];
+  assert.match(paper.id, /^IMP-/);
+  assert.deepEqual(paper.trialIds, ['NCT02928406']);
+  assert.equal(idOf('TI  - Registry', 'JO  - ClinicalTrials.gov', link), 'CT-NCT02928406');
+  assert.equal(idOf('TI  - Registry', 'T2  - https://clinicaltrials.gov/show/NCT02928406', link), 'CT-NCT02928406');
+});
+
+test('a byte order mark or a damaged line swallows no record', () => {
+  const two = parseExport('PMID- 1\nTI  - One\nAB  -\n\n\uFEFFPMID- 2\nTI  - Two\n');
+  assert.deepEqual(two.records.map((r) => [r.id, r.title, r.abstract]), [['MED-1', 'One', ''], ['MED-2', 'Two', '']]);
+  const damaged = parseExport('PMID- 1\nTI  - One\nAB  - abs 1\n\nPMID - 2\nTI  - Two\nAB  - abs 2\n');
+  assert.deepEqual(damaged.records.map((r) => [r.title, r.abstract]), [['One', 'abs 1']]);
+  assert.deepEqual(damaged.skipped, [{ line: 5, why: 'text outside a record' }]);
+  const unbroken = parseExport('PMID- 1\nTI  - One\nPMID - 2\nTI  - Two\n');
+  assert.deepEqual([unbroken.records[0].title, unbroken.skipped.length], ['One', 1]);
+  const ris = parseExport('TY  - JOUR\nTI  - One\n\uFEFFTY  - JOUR\nTI  - Two\nER  - \n');
+  assert.deepEqual(ris.records.map((r) => r.title), ['One', 'Two']);
 });
 
 test('PubMed format file, and a file that is neither', () => {
@@ -209,7 +238,7 @@ test('search and import: one record per paper, all its sources, the searches log
   assert.equal((await s.research(['search', 'a', '--query', 'all'])).code, 0);
   const file = await s.imported(RIS.join('\n'));
   assert.equal(file.code, 0, file.err);
-  assert.deepEqual([file.json.records, file.json.added, file.json.skipped.length], [4, 2, 2]);
+  assert.deepEqual([file.json.records, file.json.added, file.json.skipped.length, file.json.merged, file.json.mergedIds, file.json.encoding], [4, 2, 2, 2, ['MED-33200892', 'CT-NCT02928406'], 'utf-8']);
   const { records, searches } = s.state();
   assert.equal(Object.keys(records).length, 6);
   const both = records['MED-33200892'];
@@ -218,7 +247,7 @@ test('search and import: one record per paper, all its sources, the searches log
   assert.equal(both.openAccess, true); // the import has no such field and takes nothing away
   assert.equal(both.pmcid, 'PMC1');
   assert.deepEqual(both.trialIds, ['NCT03521934', 'NCT03036124']); // both databases' numbers
-  assert.deepEqual(searches.map((x) => [x.source, x.hits, x.taken]), [['PubMed', 3, 3], ['ClinicalTrials.gov', 2, 1], ['Europe PMC', 1, 1], ['Embase', 6, 4]]);
+  assert.deepEqual(searches.map((x) => [x.source, x.hits, x.taken]), [['PubMed', 3, 3], ['ClinicalTrials.gov', 2, 1], ['Europe PMC', 1, 1], ['Embase', 5, 4]]);
   assert.deepEqual([searches[3].query, searches[3].date], ["'x':ti", '2026-12-20']);
   assert.match(searches[0].date, /^\d{4}-\d\d-\d\d$/);
 });
@@ -270,9 +299,78 @@ test('import: UTF-16 and Windows-1252 files read like UTF-8', async (t) => {
   const s = sandbox(t);
   await s.start('--systematic');
   const text = 'TY  - JOUR\r\nTI  - Étude of Sjögren\r\nER  - \r\n';
-  for (const content of [Buffer.from(`\uFEFF${text}`, 'utf16le'), Buffer.from(text, 'latin1'), text]) {
+  for (const [content, encoding] of [[Buffer.from(`\uFEFF${text}`, 'utf16le'), 'utf-16le'], [Buffer.from(text, 'latin1'), 'windows-1252'], [text, 'utf-8']]) {
     const r = await s.imported(content);
     assert.equal(r.code, 0, r.err);
+    assert.equal(r.json.encoding, encoding);
   }
   assert.deepEqual(Object.values(s.state().records).map((r) => r.title), ['Étude of Sjögren']);
+});
+
+test('import: the same file never counts twice, and every merge is said', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  const one = 'TY  - JOUR\nTI  - Same\nAB  - a\nER  - \n';
+  const r = await s.imported(one + one);
+  assert.deepEqual([r.json.records, r.json.added, r.json.merged, r.json.mergedIds.length], [2, 1, 1, 1], r.err);
+  assert.deepEqual(s.state().searches[0].merged, r.json.mergedIds);
+  const before = s.state();
+  const again = await s.imported(one + one, 'Scopus');
+  assert.equal(again.code, 1);
+  assert.match(again.err, /already imported.*Embase.*nothing added/);
+  assert.deepEqual(s.state(), before);
+  assert.equal((await s.imported(one)).code, 0); // a changed file is a new import
+});
+
+test('a later source keeps the DOI and the longer abstract', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  pubmed = ['PMID- 7\nTI  - T\nAB  - the whole long abstract\nLID - 10.1000/right [doi]'];
+  await s.search('pubmed');
+  const r = await s.imported(risOf('TI  - T', 'PM  - 7', 'AB  - trunc...', 'DO  - 10.1000/other'));
+  assert.equal(r.json.merged, 1, r.err);
+  const { doi, abstract } = s.state().records['MED-7'];
+  assert.deepEqual([doi, abstract], ['10.1000/right', 'the whole long abstract']);
+});
+
+test('PubMed records that cannot be read are named', async (t) => {
+  sandbox(t);
+  pubmed = ['PMID- 1\nTI  - One', 'PMID- none\nOWN - NLM'];
+  const r = await searchPubmed('q', 10);
+  assert.equal(r.records.length, 1);
+  assert.match(r.warnings[0], /1 record.*not read.*no title/);
+});
+
+test('search log and open items: each source named, a cut-off search stays open', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.search('pubmed', 'all', '--max', '1');
+  await s.imported(risOf('TI  - T'));
+  s.edit((state) => { state.searches[1].query = 'all'; });
+  await s.research(['search', 'a', '--query', 'all']);
+  const r = await s.research(['screen', 'a', '--decisions', s.file('d.json', '[]')]);
+  assert.deepEqual(r.json.open.cutOff, [{ query: 'all', hits: 3, taken: 1 }], r.err);
+  assert.equal((await s.research(['tables', 'a'])).code, 0);
+  const log = readFileSync(join(s.root, 'research', 'a', 'search-log.md'), 'utf8');
+  for (const name of ['PubMed', 'Embase', 'Europe PMC']) assert.match(log, new RegExp(`\\| ${name} \\| `));
+});
+
+test('citation and web searches carry their source in a systematic review', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.research(['search', 'a', '--query', 'all']);
+  await s.research(['cited', 'a', '--paper', Object.keys(s.state().records)[0], '--match', 'nothing']);
+  assert.deepEqual(s.state().searches.map((x) => x.source), ['Europe PMC', 'citation searching']);
+});
+
+test('a record new after screening is a candidate', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  pubmed = ['PMID- 1\nTI  - One'];
+  await s.search('pubmed');
+  await s.research(['screen', 'a', '--decisions', s.file('d.json', '[{"id":"MED-1","include":true}]')]);
+  pubmed = ['PMID- 1\nTI  - One', 'PMID- 2\nTI  - Two'];
+  await s.search('pubmed');
+  const { records } = s.state();
+  assert.deepEqual([records['MED-1'].status, records['MED-2'].status, records['MED-2'].human], ['included', 'candidate', undefined]);
 });

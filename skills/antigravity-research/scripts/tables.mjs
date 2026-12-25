@@ -95,8 +95,8 @@ const md = (s) => String(s ?? '').replace(/\s+/g, ' ').replaceAll('|', '\\|');
 
 function searchLog(review) {
   const rows = review.searches.map((s) => {
-    const source = s.query.startsWith('websearch: ') ? 'web search' : s.query.startsWith('references and citations of ') ? 'reference lists' : 'Europe PMC';
-    return `| ${source} | ${md(s.query.replace(/^websearch: /, ''))} | ${s.date} | ${s.hits} | ${s.taken} |`;
+    const source = s.source ?? (s.query.startsWith('websearch: ') ? 'web search' : s.query.startsWith('references and citations of ') ? 'reference lists' : 'Europe PMC');
+    return `| ${md(source)} | ${md(s.query.replace(/^websearch: /, ''))} | ${s.date} | ${s.hits} | ${s.taken} |`;
   });
   const records = Object.values(review.records);
   return ['# Search log', '', '| Source | Query | Date | Hits | Taken |', '|---|---|---|---|---|', ...rows, '',

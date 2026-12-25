@@ -116,11 +116,16 @@ function start(topic, o) {
       `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`)), '', where].join('\n');
 }
 
+// PRISMA counts by source.
+const sourceOf = (review, source) => (review.systematic ? { source } : {});
+
 // Several databases meet in one record: each adds what it has, and an empty value takes nothing away.
 function pooled(old, record, foundBy) {
   const name = foundBy.startsWith('cited') ? 'citation searching' : foundBy === 'websearch' ? 'web search' : 'Europe PMC';
   const { source = name, sources = [{ name, id: record.id }], ...rest } = record;
   const supplied = old ? Object.fromEntries(Object.entries(rest).filter(([, v]) => ![null, '', false].includes(v) && v?.length !== 0)) : rest;
+  if (old?.doi) delete supplied.doi; // another DOI under the same PubMed ID is the worse one
+  if (old?.abstract?.length >= supplied.abstract?.length) delete supplied.abstract;
   return {
     ...supplied, source: old?.source ?? source, trialIds: [...new Set([...(old?.trialIds ?? []), ...record.trialIds])],
     sources: [...new Map([...(old?.sources ?? []), ...sources].map((s) => [`${s.name}\n${s.id}`, s])).values()],
@@ -149,7 +154,7 @@ async function searchCommand(topic, o) {
   if (!Number.isInteger(max) || max < 1) fail('--max must be a positive whole number');
   const { hits, records } = await search(o.query, max);
   const added = update(topic, (review) => {
-    review.searches.push({ ...(review.systematic ? { source: 'Europe PMC' } : {}), query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
+    review.searches.push({ ...sourceOf(review, 'Europe PMC'), query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
     return add(review, records, `search: ${o.query}`);
   });
   return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken; ${SEE_REST}` } : {}) };
@@ -172,7 +177,7 @@ async function cited(topic, o) {
   });
   for (const r of records) matched.delete(r.id);
   const added = update(topic, (review) => {
-    review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
+    review.searches.push({ ...sourceOf(review, 'citation searching'), query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
     return add(review, records, `cited: ${paper.id}`);
   });
   return { listed, noId, titleNotMatched, notFound: matched.size, taken: records.length, added };
@@ -255,7 +260,7 @@ function ownWords(reason, title) {
 // What a review still lacks, so that nothing cut off or only named is forgotten.
 function stillOpen(review) {
   const records = Object.values(review.records);
-  const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [s.query, s])); // a later full run clears it
+  const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [`${s.source}\n${s.query}`, s])); // a later full run of the same source clears it
   const cutOff = [...last.values()].filter((s) => s.cut).map(({ query, hits, taken }) => ({ query, hits, taken }));
   const text = records.map((r) => `${r.title}\n${r.abstract}`).join('\n').toLowerCase();
   const unseen = [...new Set(review.searches.flatMap((s) => s.also_seen ?? []))].filter((name) => !text.includes(name.toLowerCase()));
@@ -444,7 +449,7 @@ async function websearch(topic) {
     const key = (u) => `${u.title} ${u.doi} ${u.pmid}`.toLowerCase();
     const listed = new Set(review.unmatched.map(key));
     for (const u of unmatched) if (!listed.has(key(u))) { listed.add(key(u)); review.unmatched.push(u); }
-    review.searches.push({ query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
+    review.searches.push({ ...sourceOf(review, 'web search'), query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
     return fresh;
   });
   if (failed.length) {
