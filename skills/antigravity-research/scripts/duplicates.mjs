@@ -1,4 +1,5 @@
 // Records of one paper from several databases: merged when certain, listed for a person when not. Nothing is deleted.
+import { createHash } from 'node:crypto';
 
 // What a kept record can receive from its duplicates. `own` holds its own values, so a merge can be undone.
 const KEYS = ['pmid', 'pmcid', 'doi', 'abstract', 'openAccess', 'retracted', 'authors', 'journal', 'year', 'pubTypes', 'trialIds', 'foundBy', 'sources'];
@@ -9,20 +10,23 @@ const union = (a, b) => [...new Set([...a, ...b])];
 const plain = (s) => String(s ?? '').replace(/<\/?(i|b|u|em|strong|sup|sub|scp|sc|italic|bold|inf|br|span|mml:\w+)\b[^<>]*>/gi, '')
   .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').replace(/[®©™]/g, '')
   .normalize('NFKD').replace(/(?<=[\p{Script=Latin}\p{Script=Greek}])[\u0300-\u036f]+/gu, '').toLowerCase();
-const norm = (s) => plain(s).match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.join(' ') ?? '';
+// The key under which titles meet: "&" and "and", and a lone Greek letter and its name, meet too and are then asked.
+const GREEK = Object.fromEntries([...'αβγδεζηθικλμνξοπρστυφχψω'].map((c, i) => [c, 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega'.split(' ')[i]]));
+const norm = (s) => plain(s).replaceAll('&', ' and ').replace(/(?<!\p{Script=Greek})[α-ω](?!\p{Script=Greek})/gu, (c) => ` ${GREEK[c] ?? c} `)
+  .match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.join(' ') ?? '';
 // A hyphen that is a minus sign: "HER2-", "(-)", "-5". Between two words it is punctuation.
 const MINUS = /(?<=[\p{L}\p{N}\p{M})\]])[-‐‑–](?![\p{L}\p{N}([])|(?<![\p{L}\p{N}\p{M})\]])[-‐‑–](?=\p{N})|\(\s*[-‐‑–]\s*\)/gu;
 // What two titles must share to be certainly the same: the words and every sign that changes a meaning.
 const exactly = (s) => plain(s).replace(MINUS, ' − ').match(/[\p{L}\p{N}\p{M}]+|[\p{Sm}\p{So}\p{Sc}%‰/\\*#&†‡]/gu)?.join(' ') ?? '';
 
 const GENERIC = /^(in )?(the )?(invited )?(authors? (s )?)?(reply|replies|responses?|corrections?|corrigend(um|a)|errat(um|a)|editorial( comments?| commentary)?|comments?|commentary|commentaries|letters?|retraction|introduction|preface|foreword|abstracts?|discussion|news|summary)( (to|from|by) .*)?$/;
-const NOTICE = /^(erratum|errata|corrigendum|corrigenda|correction|retraction|expression of concern|comment|commentary)( (note|notice))?( (to|for|on|of))?( |$)/;
-// A notice about a paper, or its protocol, is not the paper.
-function kindOf(r, title) {
-  const word = title.match(NOTICE)?.[1] || (/\bstudy protocol\b|\bprotocol (for|of) (a|an|the)\b|\bprotocol$/.test(title) ? 'protocol' : '')
-    || r.pubTypes.join('\n').match(/^(published erratum|retraction of publication|comment|clinical trial protocol)$/im)?.[0].toLowerCase() || '';
-  return word.match(/errat|corrig|correction/) ? 'erratum' : word.match(/retraction|comment|protocol|concern/)?.[0] ?? '';
-}
+// Notice wording at the start of a title: "Correction to:", "Erratum". "Correction of iron deficiency" is an ordinary title.
+const NOTICE = /^\W*((erratum|errata|corrigendum|corrigenda|expression of concern|(retraction|correction) (note|notice)|comment on|correction to)\b|(correction|retraction|comment|commentary)( (to|for|on|of))?\s*($|[:\]"“'‘—–]|- ))[\s:\]"“'‘—–-]*((to|for|on|of)\b[\s:]*)?/;
+const kind = (word) => (/errat|corrig|correction/.test(word) ? 'erratum' : word.match(/retraction|comment|protocol|concern/)?.[0] ?? '');
+// What a title says of itself, and what the database's publication type says.
+const noticeOf = (r, title) => kind(plain(r.title).match(NOTICE)?.[1] ?? '') || (/\bstudy protocol\b|\bprotocol (for|of) (a|an|the)\b|\bprotocol$/.test(title) ? 'protocol' : '');
+const typeOf = (r) => kind(r.pubTypes.join('\n').match(/^(published erratum|retraction of publication|comment|clinical trial protocol)$/im)?.[0].toLowerCase() ?? '');
+const STOP = /^(a|an|the|of|in|on|for|and|or|to|with|by|vs|versus)$/;
 const doiOf = (r) => String(r.doi ?? '').toLowerCase().match(/10\.\d{4,9}\/\S+/)?.[0].replace(/[.,;]+$/, '') ?? '';
 const registry = (r) => r.id.startsWith('CT-');
 
@@ -43,11 +47,27 @@ function face(r) {
   const title = norm(r.title);
   return {
     id: r.id, pmid: r.pmid, doi: doiOf(r), title, exact: exactly(r.title), surname: surname(r.authors), journal: journalOf(r.journal),
-    year: Number(r.year) || null, conference: r.pubTypes.includes('Conference abstract'), kind: kindOf(r, title), registry: registry(r),
+    year: Number(r.year) || null, conference: r.pubTypes.includes('Conference abstract'), notice: noticeOf(r, title), type: typeOf(r),
+    typed: r.pubTypes.some((t) => t !== 'Conference abstract'), registry: registry(r),
+    bare: norm(plain(r.title).replace(NOTICE, '')) || title, words: new Set(title.split(' ').filter((w) => w && !STOP.test(w))),
   };
 }
 const gap = (a, b) => (a.year && b.year ? Math.abs(a.year - b.year) : null);
 const KIND = 'one is an erratum, retraction notice, comment or protocol';
+// Under one PubMed ID only the title can tell them apart; under one DOI a type that one record lacks is no difference.
+function kindsDiffer(a, b) {
+  if (a.pmid && a.pmid === b.pmid) return a.notice !== b.notice;
+  if (a.doi && a.doi === b.doi) return a.notice !== b.notice || (a.type !== b.type && a.typed && b.typed);
+  return (a.notice || a.type) !== (b.notice || b.type);
+}
+// A conference abstract and a paper: same first author, a year apart at most, 60% of the shorter title's words shared.
+function reworded(a, b) {
+  if (a.conference === b.conference || (a.doi && a.doi === b.doi) || a.title === b.title || !a.surname || a.surname !== b.surname || gap(a, b) === null || gap(a, b) > 1) return null;
+  const [few, more] = [a.words, b.words].sort((p, q) => p.size - q.size);
+  let shared = 0;
+  for (const w of few) if (more.has(w)) shared++;
+  return few.size && shared >= 0.6 * few.size ? [false, 'one is a conference abstract, most title words shared'] : null;
+}
 
 const verdicts = (r) => [r.status, r.agreed, ...Object.values(r.human ?? {})].map((v) => String(v?.decision ?? v).match(/^(includ|exclud)/)?.[1]).filter(Boolean);
 // Kept: a decision, then a PubMed ID, then the most information.
@@ -61,7 +81,7 @@ const better = (a, b) => {
 
 // Same DOI: one title may be the other without its subtitle.
 function doiRule(a, b) {
-  if (a.kind !== b.kind) return [false, `same DOI, ${KIND}`];
+  if (kindsDiffer(a, b)) return [false, `same DOI, ${KIND}`];
   const [short, long] = [a.exact, b.exact].sort((p, q) => p.length - q.length);
   const same = short && short === long;
   // "Reply" is the start of too many, and what follows a subtitle's colon is a word, not a sign.
@@ -73,7 +93,7 @@ function doiRule(a, b) {
 
 // Why two records must not be joined by the script, whatever chain of others leads from one to the other.
 function disagree(a, b) {
-  if (a.kind !== b.kind) return KIND;
+  if (kindsDiffer(a, b)) return KIND;
   if (a.pmid && b.pmid) return a.pmid === b.pmid ? null : 'different PubMed IDs';
   if (a.doi && b.doi) return a.doi !== b.doi ? 'different DOIs' : doiRule(a, b)[0] ? null : 'titles differ';
   if (a.exact !== b.exact) return 'titles differ';
@@ -87,7 +107,7 @@ function disagree(a, b) {
 function conflict(clusters, tier, keptBoth, faces) {
   const members = clusters.flat();
   const ids = new Set(members.map((r) => r.id));
-  if (keptBoth.some(([a, b]) => ids.has(a) && ids.has(b))) return ['a pair among them was answered as different'];
+  if (keptBoth.some((set) => set.filter((id) => ids.has(id)).length > 1)) return ['a pair among them was answered as different'];
   if (new Set(members.flatMap(verdicts)).size > 1) return ['opposite decisions'];
   if (members.length > 1 && members.some(registry)) return ['a registry entry is not a duplicate of a paper'];
   if (tier === 'person') return null;
@@ -95,7 +115,7 @@ function conflict(clusters, tier, keptBoth, faces) {
   const distinct = new Map();
   clusters.forEach((cluster, at) => {
     for (const r of cluster) {
-      const { id, ...rest } = faces.get(r.id);
+      const { id, words, ...rest } = faces.get(r.id);
       const key = JSON.stringify(rest);
       const seen = distinct.get(key);
       if (!seen) distinct.set(key, { id, at });
@@ -115,7 +135,7 @@ function conflict(clusters, tier, keptBoth, faces) {
 }
 
 // Pairs of records that share a key. `judge` returns [sure, why] or null.
-// shortcut: in a large group a record is compared with its 50 neighbours, and an uncertain one is listed with the next only; such a group is named (`crowds`) so that a person looks at it
+// shortcut: in a large group a record is compared with its 50 neighbours, and an uncertain one is listed with the next only; such a group is named (`crowds`) so that a person can answer it as a whole
 function pairs(records, keys, order, judge, crowds) {
   const buckets = new Map();
   for (const r of records) for (const k of keys(r)) if (k) (buckets.get(k) ?? buckets.set(k, []).get(k)).push(r);
@@ -137,8 +157,9 @@ function titleRule(a, b) {
   if (a.doi && a.doi === b.doi) return null; // a shared DOI is judged by its own rule
   const x = a.surname; const y = b.surname;
   const apart = gap(a, b);
-  if (a.kind === b.kind && GENERIC.test(a.title)) return (x && y && x !== y) || apart > 1 ? null : [false, 'same generic title'];
-  const why = a.kind !== b.kind ? KIND : a.exact !== b.exact ? 'but signs differ'
+  const differ = kindsDiffer(a, b);
+  if (!differ && GENERIC.test(a.title)) return (x && y && x !== y) || apart > 1 ? null : [false, 'same generic title'];
+  const why = differ ? KIND : a.exact !== b.exact ? 'but signs or spelling differ'
     : a.pmid && b.pmid && a.pmid !== b.pmid ? 'different PubMed IDs'
       : a.doi && b.doi && !(a.pmid && a.pmid === b.pmid) ? 'different DOIs'
         : apart === null ? 'a year is missing' : apart > 1 ? 'years differ' : !x || !y ? 'a first author is missing' : x !== y ? 'different first authors'
@@ -153,7 +174,7 @@ function startRule(a, b) {
   return long.startsWith(`${short} `) ? [false, 'one title is the start of the other'] : null;
 }
 
-// Answers already given: `keptBoth` pairs are different papers, `merged` pairs are the same one.
+// Answers already given: all records of one `keptBoth` list are different papers, a `merged` pair is the same one.
 // `large` names the groups in which not every pair was asked.
 export function findDuplicates(records, { keptBoth = [], merged = [] } = {}) {
   const sorted = [...records].sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -169,9 +190,27 @@ export function findDuplicates(records, { keptBoth = [], merged = [] } = {}) {
   const links = new Map(); // the joins made, by the records as they were before
   const doubts = []; const crowds = [];
   const add = (map, key, value) => (map.get(key) ?? map.set(key, []).get(key)).push(value);
+  const answers = new Map(); // record id -> the keptBoth lists that hold it
+  keptBoth.forEach((set, n) => { for (const id of set) add(answers, id, n); });
+  const listsOf = (ids) => new Set(ids.flatMap((id) => answers.get(id) ?? []));
+  const meet = (one, other) => { for (const n of one) if (other.has(n)) return true; return false; };
 
   // A title that opens with "Correction to:" and the like is filed with the title of its paper.
-  const titleKey = (f) => (!f.registry && /\p{L}/u.test(f.title) ? [f.title.replace(NOTICE, '') || f.title] : []);
+  const titleKey = (f) => (!f.registry && /\p{L}/u.test(f.title) ? [f.bare] : []);
+  // Reworded abstracts: the papers of the same first author and about the same year, 20 listed for each.
+  const abstractPairs = () => {
+    const papers = new Map();
+    for (const f of all) if (!f.conference && !f.registry && f.surname && f.year) add(papers, `${f.surname}|${f.year}`, f);
+    return all.filter((f) => f.conference && f.surname && f.year).flatMap((a) => {
+      const like = [];
+      // shortcut: 200 unanswered matches for one abstract at a time; the rest follow once these are answered
+      for (const year of [a.year - 1, a.year, a.year + 1]) {
+        for (const p of papers.get(`${a.surname}|${year}`) ?? []) if (like.length < 200 && reworded(a, p) && !meet(listsOf([a.id]), listsOf([p.id]))) like.push(p);
+      }
+      if (like.length > 20) crowds.push({ shared: `conference abstract ${a.id} and similar papers`, bucket: [a, ...like], judge: reworded });
+      return like.slice(0, 20).map((p) => [a, p, ...reworded(a, p)]);
+    });
+  };
   const titled = new Set(all.filter((f) => f.surname && f.title).map((f) => `${f.surname}|${f.title}`));
   const starts = (f) => (f.registry || !f.surname || !f.title ? [] : f.title.split(' ')
     .map((_, i, w) => `${f.surname}|${w.slice(0, i + 1).join(' ')}`).filter((k) => titled.has(k)));
@@ -188,6 +227,7 @@ export function findDuplicates(records, { keptBoth = [], merged = [] } = {}) {
     title: () => [
       ...pairs(all, titleKey, (f) => `${f.surname} ${f.year}`, titleRule, crowds),
       ...pairs(all, startKeys, (f) => f.title, startRule, crowds),
+      ...abstractPairs(),
     ],
   };
   // Strong evidence first. A connected set is merged only as a whole and only without a conflict: none is bridged, whatever the order.
@@ -247,13 +287,15 @@ export function findDuplicates(records, { keptBoth = [], merged = [] } = {}) {
 
   // A doubt is about the two records that would be kept, asked once.
   const pairOf = (x, y) => [keptAs.get(x), keptAs.get(y)].sort();
-  const apart = new Set(keptBoth.filter(([a, b]) => byId.has(a) && byId.has(b)).map(([a, b]) => pairOf(find(a), find(b)).join()));
+  const held = new Map(); // the answer lists of each record that would be kept, worked out once
+  const heldBy = (root) => held.get(root) ?? held.set(root, listsOf(groups.get(root).map((r) => r.id))).get(root);
+  const separated = (x, y) => meet(heldBy(x), heldBy(y));
   const uncertain = new Map();
   for (const [a, b, why] of doubts) {
     const x = find(a); const y = find(b);
     if (x === y) continue;
     const pair = pairOf(x, y);
-    if (!apart.has(pair.join()) && !uncertain.has(pair.join())) uncertain.set(pair.join(), [...pair, why]);
+    if (!uncertain.has(pair.join()) && !separated(x, y)) uncertain.set(pair.join(), [...pair, why]);
   }
 
   const large = new Map();
@@ -263,11 +305,13 @@ export function findDuplicates(records, { keptBoth = [], merged = [] } = {}) {
     let budget = 1e6; // a group too large to check through is named too
     const unasked = (a, i) => bucket.some((b, j) => {
       if (j <= i || roots[i] === roots[j]) return false;
-      const pair = pairOf(roots[i], roots[j]).join();
-      return !uncertain.has(pair) && !apart.has(pair) && (--budget < 0 || !!judge(a, b));
+      return !uncertain.has(pairOf(roots[i], roots[j]).join()) && !separated(roots[i], roots[j]) && (--budget < 0 || !!judge(a, b));
     });
-    const ids = bucket.map((f) => f.id).sort();
-    if (bucket.some(unasked)) large.set(ids.join(), { shared, size: ids.length, ids });
+    if (!bucket.some(unasked)) continue;
+    // The records that are still kept: an answer about the group is about them.
+    const ids = [...new Set(roots.map((r) => keptAs.get(r)))].sort();
+    const group = `G-${createHash('sha256').update(ids.join()).digest('hex').slice(0, 8)}`;
+    large.set(group, { group, shared, size: ids.length, ids });
   }
   return { certain, uncertain: [...uncertain.values()], ...(large.size ? { large: [...large.values()] } : {}) };
 }
@@ -314,6 +358,10 @@ export function keepOwn(old, fresh, foundBy) {
 
 // The registry entry and the papers that name its number, and no other trial, are one study.
 function link(review) {
+  for (const r of Object.values(review.records)) {
+    if (r.linked && r.group === r.linked) r.group = '';
+    delete r.linked;
+  }
   const live = Object.values(review.records).filter((r) => !r.duplicateOf).sort((a, b) => (a.id < b.id ? -1 : 1));
   const byTrial = new Map();
   for (const r of live) {
@@ -325,7 +373,7 @@ function link(review) {
     const study = [entry, ...(byTrial.get(number) ?? [])];
     if (study.length < 2) continue;
     const group = study.find((r) => r.group)?.group ?? number;
-    for (const r of study) r.group ||= group;
+    for (const r of study) if (!r.group) Object.assign(r, { group, linked: group });
   }
 }
 
@@ -337,33 +385,44 @@ export function dedupe(review, { merge, keepBoth }) {
   const rootOf = (id) => records[id].duplicateOf ?? id;
   const groupOf = (id) => Object.values(records).filter((r) => r.id === rootOf(id) || r.duplicateOf === rootOf(id));
   const release = (r) => { delete r.duplicateOf; delete r.duplicateWhy; };
-  const pair = (value, option) => {
+  const listed = (value, option, most) => {
     const ids = value.split(',').map((s) => s.trim());
-    if (ids.length !== 2 || ids[0] === ids[1]) throw new Error(`${option} takes two different ids: <idA>,<idB>`);
+    if (ids.length < 2 || ids.length > most || new Set(ids).size < ids.length) throw new Error(`${option} takes ${most === 2 ? 'two different ids: <idA>,<idB>' : 'two or more different ids, or one large group'}`);
     for (const id of ids) if (!Object.hasOwn(records, id)) throw new Error(`unknown paper ${id}`);
     return ids.sort();
   };
   review.merged ??= []; review.keptBoth ??= [];
   if (merge !== undefined) {
-    const [a, b] = pair(merge, '--merge');
+    const [a, b] = listed(merge, '--merge', 2);
     const one = groupOf(a); const other = groupOf(b);
-    review.keptBoth = review.keptBoth.filter(([p, q]) => p !== a || q !== b);
+    // Only the answer about this pair is taken back: a list holding both is split, every other pair in it stays.
+    review.keptBoth = review.keptBoth.flatMap((set) => (set.includes(a) && set.includes(b) ? [a, b].map((out) => set.filter((id) => id !== out)) : [set])).filter((set) => set.length > 1);
     if (rootOf(a) !== rootOf(b)) {
       const against = conflict([one, other], 'person', [])?.[0];
       if (against) throw new Error(`not merged: ${against}${against === 'opposite decisions' ? ': screen them so that they agree, then merge' : ''}`);
       const within = (group, id) => group.some((r) => r.id === id);
-      const earlier = review.keptBoth.find(([p, q]) => (within(one, p) && within(other, q)) || (within(one, q) && within(other, p)));
+      let earlier;
+      for (const set of review.keptBoth) {
+        const p = set.find((id) => within(one, id)); const q = set.find((id) => within(other, id));
+        if (p && q) earlier = [p, q].sort();
+      }
       if (earlier) throw new Error(`not merged: ${earlier.join(' and ')} were answered as different: if they are the same paper after all, --merge ${earlier.join(',')} first`);
     }
     if (!has(review.merged, a, b)) review.merged.push([a, b]);
   }
   if (keepBoth !== undefined) {
-    const [a, b] = pair(keepBoth, '--keep-both');
-    if (!has(review.keptBoth, a, b)) review.keptBoth.push([a, b]);
-    review.merged = review.merged.filter(([p, q]) => p !== a || q !== b);
-    if (rootOf(a) === rootOf(b)) {
-      // The whole group comes apart; what is still certain is merged again below.
-      const root = rootOf(a);
+    let ids;
+    if (/^G-/.test(keepBoth.trim())) {
+      const named = findDuplicates(Object.values(records), review).large?.find((g) => g.group === keepBoth.trim());
+      if (!named) throw new Error(`no open group ${keepBoth.trim()}: its records changed or it is answered, run dedupe again`);
+      ({ ids } = named);
+    } else ids = listed(keepBoth, '--keep-both', Infinity);
+    const set = new Set(ids);
+    if (!review.keptBoth.some((old) => old.join() === ids.join())) review.keptBoth.push(ids);
+    review.merged = review.merged.filter(([p, q]) => !(set.has(p) && set.has(q)));
+    // A group that holds two of them comes apart whole; what is still certain is merged again below.
+    const roots = ids.map(rootOf);
+    for (const root of new Set(roots.filter((r, i) => roots.indexOf(r) !== i))) {
       groupOf(root).forEach(release);
       repool(review, root);
     }

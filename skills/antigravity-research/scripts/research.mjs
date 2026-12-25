@@ -343,6 +343,7 @@ function decide(review, topic, decisions, rest) {
     else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
     else if (!include && (!ownWords(reason, record.title).length || VAGUE.test(reason))) vague.push(id);
     else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group, decidedBy: 'claude' });
+    if (record && group !== undefined) delete record.linked; // a person's group, no longer the script's
   }
   if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
   const count = live(review).filter((r) => r.status === 'included').length;

@@ -11,7 +11,8 @@ import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 
 const HELP = `systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
 systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
-systematic dedupe <topic> [--merge <idA>,<idB>] [--keep-both <idA>,<idB>]   merges certain duplicates, lists the rest`;
+systematic dedupe <topic> [--merge <idA>,<idB>] [--keep-both <idA>,<idB>[,...] | <group>]   merges certain duplicates, lists the rest;
+                                                     --keep-both says that all those named are different papers`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -79,18 +80,20 @@ function duplicates(topic, o) {
       return { id, title, authors: first, year, journal, doi, pmid, pubTypes };
     };
     const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)] }));
+    const groups = large.map((g) => ({ ...g, close: `systematic dedupe ${topic} --keep-both ${g.group}` }));
+    const howTo = 'Not every pair in them was asked. --merge any that are one paper; then the close command, as then shown, answers that all the others are different papers.';
     const fullList = join('research', topic, 'duplicates.md');
     const flat = (s) => String(s ?? '-').replace(/\s+/g, ' ');
     writeFileSync(fullList, ['# Duplicates', '', '## Merged (undo: --keep-both <id>,<id>)', '', ...dups.map((r) => `- ${flat(line(r))}`), '',
-      '## Uncertain (answer: --merge or --keep-both <id>,<id>)', '',
+      '## Uncertain (answer: --merge <id>,<id>, or --keep-both <id>,<id>[,...])', '',
       ...pairs.flatMap((p) => [`- ${p.why}`, ...p.records.map((r) => `  ${[r.id, r.title, r.authors, r.pubTypes.join(', '), r.year, r.journal, r.doi, r.pmid].map((v) => flat(v || '-')).join(' | ')}`)]),
-      ...(large.length ? ['', '## Large groups: not every pair was asked, look at them', '',
-        ...large.map((g) => `- ${flat(g.shared)}: ${g.size} records: ${g.ids.join(', ')}`)] : []), ''].join('\n'));
+      ...(groups.length ? ['', '## Large groups', '', howTo, '',
+        ...groups.map((g) => `- ${g.group}: ${flat(g.shared)}: ${g.size} records: ${g.ids.join(', ')}\n  close: ${g.close}`)] : []), ''].join('\n'));
     return {
       records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
       uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,
-      ...(large.length ? { largeGroups: large.map((g) => ({ ...g, ids: g.ids.slice(0, 50) })), lookAtLargeGroups: `not every pair in them was asked: check them, and answer what you find with --merge or --keep-both` } : {}),
-      ...(certain.length > 30 || pairs.length > 20 || large.some((g) => g.size > 50) ? { note: `not all are shown here: read ${fullList}` } : {}),
+      ...(groups.length ? { largeGroups: groups.slice(0, 20).map((g) => ({ ...g, ids: g.ids.slice(0, 50) })), lookAtLargeGroups: howTo } : {}),
+      ...(certain.length > 30 || pairs.length > 20 || groups.length > 20 || large.some((g) => g.size > 50) ? { note: `not all are shown here: read ${fullList}` } : {}),
     };
   });
 }
