@@ -20,76 +20,76 @@ export const TOOLS = {
     levels: ['low', 'some concerns', 'high'],
     domains: { D1: 'randomisation process', D2: 'deviations from intended interventions', D3: 'missing outcome data', D4: 'measurement of the outcome', D5: 'selection of the reported result' },
     questions: questions(`
-1.1 Was a random element used to generate the allocation sequence?
-1.2 Was the sequence hidden from those enrolling until participants were assigned?
-1.3 Do baseline differences point to a problem with randomisation?
-2.1 Did participants know which group they were in during the trial?
-2.2 Did carers and those delivering the interventions know the group?
-2.3 Were there departures from the intended intervention caused by the trial context?
-2.4 Were those departures likely to have affected the outcome?
-2.5 Were those departures balanced between groups?
-2.6 Was the analysis suited to estimate the effect of assignment?
-2.7 Could analysing participants outside their randomised group have had a substantial effect?
-3.1 Were outcome data available for all or nearly all randomised participants?
-3.2 Is there evidence that missing data did not bias the result?
-3.3 Could missingness depend on the true value of the outcome?
-3.4 Is it likely that missingness did depend on the true value?
-4.1 Was the method of measuring the outcome inappropriate?
-4.2 Could measurement or ascertainment have differed between groups?
-4.3 Did outcome assessors know the intervention received?
-4.4 Could that knowledge have influenced the assessment?
-4.5 Is it likely that it did influence the assessment?
-5.1 Was the analysis the one fixed in a plan before unblinded outcome data were available?
-5.2 Was the result likely picked, for what it showed, from several measurements of the outcome?
-5.3 Was the result likely picked, for what it showed, from several analyses of the data?`),
+1.1 Did chance play a part in producing the allocation list?
+1.2 Could recruiters not foresee the next allocation before a person was entered?
+1.3 Do differences between the groups at the start cast doubt on the randomising?
+2.1 Could people in the trial tell which treatment they had been given?
+2.2 Could the staff treating them tell who had which treatment?
+2.3 Did being in a trial lead to treatment that the protocol did not intend?
+2.4 Would such departures probably change the outcome?
+2.5 Did the groups have such departures to a similar degree?
+2.6 Does the analysis answer what assigning the treatment does?
+2.7 Might miscounting or omitting randomised people shift the result much?
+3.1 Is the outcome known for everyone randomised, or very nearly?
+3.2 Has it been shown that the gaps in outcome data did not distort the result?
+3.3 Might whether a value is missing be linked to what that value would have been?
+3.4 Is such a link probable here, not only possible?
+4.1 Was the outcome measured by an unsuitable method?
+4.2 Might the groups have been measured or checked for the outcome differently?
+4.3 Were those who assessed the outcome aware of the treatment given?
+4.4 Is this an outcome that such awareness could sway?
+4.5 Did awareness probably sway what was recorded?
+5.1 Does the analysis follow a plan settled before anyone saw results by group?
+5.2 Does this look chosen, because of what it showed, among different ways of measuring?
+5.3 Does this look chosen, because of what it showed, among different ways of analysing?`),
   },
   'robins-i': {
     name: 'ROBINS-I (2016 version), effect of assignment',
     levels: ['low', 'moderate', 'serious', 'critical', 'no information'],
     domains: { D1: 'confounding', D2: 'selection of participants', D3: 'classification of interventions', D4: 'deviations from intended interventions', D5: 'missing data', D6: 'measurement of outcomes', D7: 'selection of the reported result' },
     questions: questions(`
-1.1 Could the effect be confounded in this study?
-1.2 Did the analysis split follow-up time by the intervention received?
-1.3 Were switches or stops likely tied to factors that predict the outcome?
-1.4 Did the authors use a suitable method to control for all important confounding domains?
-1.5 Were the controlled domains measured validly and reliably?
-1.6 Did the authors control for variables measured after the start that the intervention could affect?
-1.7 Did the method control for all important domains and for confounding that varies over time?
-1.8 Were those domains measured validly and reliably?
-2.1 Was selection into the study or analysis based on characteristics seen after the intervention started?
-2.2 Were those characteristics likely associated with the intervention?
-2.3 Were they likely influenced by the outcome or a cause of it?
-2.4 Did follow-up and intervention start together for most participants?
-2.5 Were adjustments used that are likely to correct the selection bias?
-3.1 Were the intervention groups clearly defined?
-3.2 Was group information recorded when the intervention started?
-3.3 Could classification have been affected by knowing the outcome or the risk of it?
-4.1 Were there departures from the intended intervention beyond usual practice?
-4.2 Were they unbalanced between groups and likely to have affected the outcome?
-5.1 Were outcome data available for all or nearly all participants?
-5.2 Were participants left out because intervention status was missing?
-5.3 Were participants left out because other needed variables were missing?
-5.4 Were the proportion and reasons of missing data similar across groups?
-5.5 Is there evidence that the result holds up despite the missing data?
-6.1 Could knowing the intervention have influenced the outcome measure?
-6.2 Did outcome assessors know the intervention received?
-6.3 Were assessment methods comparable across groups?
-6.4 Were systematic measurement errors related to the intervention received?
-7.1 Was the estimate likely picked from several measurements of the outcome?
-7.2 Was it likely picked from several analyses?
-7.3 Was it likely picked from several subgroups?`),
+1.1 Is there any room for confounding in this comparison?
+1.2 Was each person's observation time divided by which treatment they were on at the time?
+1.3 Did people probably change or stop treatment for reasons that also bear on prognosis?
+1.4 Was an analysis used that properly adjusts for every confounding domain that matters?
+1.5 Are the variables used for adjustment sound and dependable measures of those domains?
+1.6 Was there adjustment for things that happened after treatment began and may result from it?
+1.7 Does the analysis adjust for all those domains, also where they vary over time?
+1.8 Under that time-varying analysis, are the adjustment variables sound and dependable?
+2.1 Did anything observed after treatment began decide who entered the study or the analysis?
+2.2 Is whatever decided entry linked to the treatment received?
+2.3 Is it also tied to the outcome, as consequence or as cause?
+2.4 For most people, does observation begin when the treatment begins?
+2.5 Do the methods probably repair the distortion from how people were selected?
+3.1 Is it unambiguous what each comparison group received?
+3.2 Was group membership written down at the time treatment began?
+3.3 Might knowing what happened later, or who was at risk, have affected group labels?
+4.1 Did care stray from the plan in ways ordinary practice would not?
+4.2 Were those strays lopsided enough between groups to shift the outcome?
+5.1 Is the outcome known for everyone, or very nearly?
+5.2 Was anyone dropped because it was unknown which treatment they had?
+5.3 Was anyone dropped because another variable the analysis needs was blank?
+5.4 Do the groups lose people in like numbers and for like reasons?
+5.5 Has it been shown that the gaps do not change the conclusion?
+6.1 Is this a measure that awareness of treatment could sway?
+6.2 Did whoever judged the outcome know which treatment each person had?
+6.3 Was the outcome looked for alike in every group?
+6.4 Did measurement errors differ systematically with the treatment?
+7.1 Does this look chosen for its value among several ways of measuring?
+7.2 Does this look chosen for its value among several analyses?
+7.3 Does this look chosen for its value among several groups of people?`),
   },
 };
 
 // Shown beside each ROBINS-I domain: the published criteria, in our words. No algorithm exists, so a person judges.
 const CRITERIA = {
   D1: 'low: no confounding expected. moderate: all important domains measured well and controlled. serious: an important domain not measured or controlled, or measured so poorly that serious residual confounding is expected. critical: confounding cannot be controlled, or negative controls show strong unmeasured confounding',
-  D2: 'low: all eligible included and follow-up starts with the intervention. moderate: selection may relate to intervention and outcome but was adjusted for, or a start gap that matters little or was adjusted. serious: related selection not adjusted, or much follow-up missing with a rate ratio that changes over time. critical: very strong unadjusted selection, or a substantial amount of follow-up missing',
+  D2: 'low: all eligible included and follow-up starts with the intervention. moderate: selection may relate to intervention and outcome but was adjusted for, or a start gap that matters little or was adjusted. serious: related selection not adjusted, or much early follow-up is lacking while the rate ratio is not constant. critical: very strong unadjusted selection, or a large part of follow-up is lacking',
   D3: 'low: groups well defined from information recorded at the time. moderate: well defined, partly determined later. serious: not well defined, or major parts could be affected by knowing the outcome. critical: extreme misclassification',
-  D4: 'low: only usual-practice departures, or unlikely to matter. moderate: departures beyond usual practice with a slight expected effect. serious: unbalanced departures likely to have affected the outcome. critical: substantial ones',
+  D4: 'low: only usual-practice departures, or unlikely to matter. moderate: departures beyond usual practice with a slight expected effect. serious: lopsided departures that probably shifted the outcome. critical: substantial ones',
   D5: 'low: data reasonably complete, similar across groups, or well handled. moderate: slight differences the analysis probably did not remove. serious: substantial differences or wrong handling. critical: critical differences that cannot be addressed',
   D6: 'low: comparable methods, objective or blinded, error unrelated to group. moderate: comparable, only slightly open to knowledge of the group. serious: methods differ, subjective outcome with unblinded assessors, or error related to group. critical: methods not comparable',
-  D7: 'low: all results match a registered protocol or plan. moderate: consistent and no sign of picking. serious: definitions differ between parts or reports, or high risk of picked analyses or subgroups. critical: strong sign of picked results that likely differ from the unreported ones',
+  D7: 'low: all results match a registered protocol or plan. moderate: consistent and no sign of picking. serious: definitions differ between parts or reports, or analyses or subgroups look hand-picked. critical: strong sign of picked results that likely differ from the unreported ones',
   overall: 'low: low in all domains. moderate: low or moderate in all. serious: serious in at least one, critical in none. critical: critical in at least one. no information: no serious or critical, and information is missing in a key domain',
 };
 
@@ -184,7 +184,8 @@ export function overall(tool, domains) {
 
 // ---- trials, their texts, and what a draft was made from
 
-export const outcomeKey = (outcome) => trialKey(outcome);
+export const outcomeKey = (outcome) => String(outcome).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+const ofOutcome = (key, outcome) => key.slice(0, key.lastIndexOf('|')) === outcomeKey(outcome);
 const slug = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
 const folderOf = (review) => join('research', review.topic);
 const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
@@ -232,7 +233,9 @@ const BIAS = object({
   results: list(object({ paper: string, value: string, quote: string })),
   answers: list(object({ question: string, answer: string, paper: string, quote: string, why: string })),
 });
-const KINDS = ['randomised parallel', 'randomised cluster', 'randomised crossover', 'not randomised', 'no study of an intervention'];
+export const DESIGNS = ['randomised', 'not randomised', 'cluster', 'crossover', 'other'];
+export const toolFor = (design) => (design === 'not randomised' ? 'robins-i' : design === 'other' ? null : 'rob2');
+const variantOf = (design) => (['cluster', 'crossover'].includes(design) ? design : '');
 
 const paperFiles = (review, trials) => Object.fromEntries(trials.flatMap((t) => t.records).map((r) => [`${r.id}.txt`, textOf(review, r)]).filter(([, text]) => text));
 const READ = 'Read every one whole; if the reading tool shows only a part, read the rest.';
@@ -245,8 +248,8 @@ function supported(review, trial, { paper, quote }) {
   return quoteFault(quote, textOf(review, record));
 }
 
-// Returns { entry } to be saved, or { skipped: why }.
-export async function draftBias({ review, trial, tool, outcome, model }) {
+// `design` is the one already on record, if any; else the worker's claim is taken. Returns { entry, claim }, or { skipped, claim }.
+export async function draftBias({ review, trial, tool, outcome, design, model }) {
   const T = TOOLS[tool];
   const basis = basisOf(review, trial, tool);
   const texts = paperFiles(review, [trial]);
@@ -264,7 +267,7 @@ ${RULES} Do not search the web or use outside knowledge.
 ${QUOTES}
 
 Reply:
-- design: kind, one of ${KINDS.map((k) => `"${k}"`).join(', ')}; paper and quote that show it.
+- design: kind, one of ${DESIGNS.map((k) => `"${k}"`).join(', ')} ("randomised": individually, parallel groups; "other": no study of an intervention); paper and quote that show it.
 - results: this study's results for the outcome "${outcome}" only, never another outcome's: paper, value as printed, quote. None reported: an empty list.
 - answers: one for each question below, about the result for this outcome: question (its number), answer, paper, quote, why (one sentence). "no information" when the papers do not say; then paper and quote are "". A question that does not apply given your earlier answers: "not applicable".
 
@@ -272,14 +275,17 @@ Questions (answers "yes", "probably yes", "probably no", "no", "no information" 
 ${Object.entries(T.questions).map(([q, text]) => `${q} ${text}${allowedAnswers(tool, q).length === 4 ? ' (no "no information" here)' : ''}`).join('\n')}`,
   });
   if (error) throw new Error(error);
-  const kind = data.design.kind.trim().toLowerCase();
-  if (!KINDS.includes(kind)) throw new Error(`the worker gave no design (${data.design.kind}): run bias again`);
-  const fault = supported(review, trial, data.design);
-  if (fault) throw new Error(`the design "${kind}" is not supported (${fault}): run bias again`);
-  const said = `design: ${kind} [${data.design.paper}] "${data.design.quote}"`;
-  if (kind === 'no study of an intervention') return { skipped: `no study of an intervention, neither tool fits; exclude it at pass 2 if it should not be in the review (${said})` };
-  if ((tool === 'rob2') !== kind.startsWith('randomised')) return { skipped: `does not fit ${tool}: use ${kind.startsWith('randomised') ? 'rob2' : 'robins-i'} (${said})` };
-  const variant = ['randomised cluster', 'randomised crossover'].includes(kind) ? kind.split(' ')[1] : '';
+  let claim;
+  if (!design) {
+    const kind = data.design.kind.trim().toLowerCase();
+    if (!DESIGNS.includes(kind)) throw new Error(`the worker gave no design (${data.design.kind}): run bias again`);
+    const fault = supported(review, trial, data.design);
+    if (fault) throw new Error(`the design "${kind}" is not supported (${fault}): run bias again`);
+    claim = { trial: trial.label, basis: basisOf(review, trial, 'rob2'), kind, paper: data.design.paper.trim(), quote: data.design.quote };
+  }
+  const kind = design ?? claim.kind;
+  if (toolFor(kind) !== tool) return { claim, skipped: misfit(kind, review, outcome) };
+  const variant = variantOf(kind);
   const answers = {};
   const a = {};
   for (const q of variant ? [] : Object.keys(T.questions)) {
@@ -288,8 +294,9 @@ ${Object.entries(T.questions).map(([q, text]) => `${q} ${text}${allowedAnswers(t
     if (!abstractOnly) {
       const answer = given?.answer.trim().toLowerCase() ?? '';
       entry = { answer, paper: given?.paper.trim() ?? '', quote: given?.quote ?? '', why: given?.why ?? '' };
+      // Every quote that is given is checked, whatever the answer.
       const bad = twice ? 'answered twice' : !allowedAnswers(tool, q).includes(answer) ? `not answered within ${allowedAnswers(tool, q).join(', ')}`
-        : answer === 'no information' ? null : supported(review, trial, entry);
+        : answer === 'no information' && !entry.quote.trim() ? null : supported(review, trial, entry);
       if (bad) entry.fault = /quote/.test(bad) ? `quote not found (${bad})` : bad;
     }
     answers[q] = entry;
@@ -306,9 +313,10 @@ ${Object.entries(T.questions).map(([q, text]) => `${q} ${text}${allowedAnswers(t
     const fault = supported(review, trial, r) ? 'quote not found' : checkFact(r, textOf(review, trial.records.find((x) => x.id === r.paper.trim()))).why;
     return { paper: r.paper.trim(), value: r.value, quote: r.quote, ...(fault ? { fault } : {}) };
   });
-  // Domain judgements come from RoB 2's algorithms only, and never from an abstract alone.
-  const computed = Object.fromEntries(Object.keys(T.domains).map((d) => [d, tool === 'rob2' && !variant && !abstractOnly ? domainJudgement(d, a) : '']));
-  return { entry: { tool, outcome, trial: trial.label, basis, design: said, ...(variant ? { variant } : {}), ...(abstractOnly ? { abstractOnly } : {}), flags, results, answers, computed } };
+  // Domain judgements come from RoB 2's algorithms only, never from an abstract alone, and not past a failed answer.
+  const failed = (d) => Object.entries(answers).some(([q, x]) => q.startsWith(`${d.slice(1)}.`) && x.fault);
+  const computed = Object.fromEntries(Object.keys(T.domains).map((d) => [d, tool === 'rob2' && !variant && !abstractOnly && !failed(d) ? domainJudgement(d, a) : '']));
+  return { claim, entry: { tool, outcome, trial: trial.label, basis, ...(variant ? { variant } : {}), ...(abstractOnly ? { abstractOnly } : {}), flags, results, answers, computed } };
 }
 
 export const FACTORS = {
@@ -327,6 +335,15 @@ export function certainty(design, steps) {
 }
 
 const GRADE = object({ factors: list(object({ factor: string, levels: { type: 'integer' }, reason: string, refs: list(object({ paper: string, quote: string })) })) });
+
+// A number in a reason must be in a quote it refers to, or in the results of a study it quotes. Ids and trial names are not numbers.
+function unfound(reason, refs, trials) {
+  const names = trials.flatMap((t) => [t.label, ...t.records.map((r) => r.id)]).sort((a, b) => b.length - a.length);
+  const value = names.reduce((s, n) => s.replace(new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' '), reason);
+  const cited = trials.filter((t) => t.records.some((r) => refs.some((x) => x.paper === r.id)));
+  const known = [...refs.filter((r) => !r.fault).map((r) => r.quote), ...cited.flatMap((t) => t.results.flatMap((r) => [r.value, r.quote]))].join('\n');
+  return /\d/.test(value) && !checkFact({ value, quote: known }, known).ok;
+}
 
 export async function draftGrade({ review, design, outcome, trials, model }) {
   const names = factorsOf(design);
@@ -352,7 +369,7 @@ ${names.filter((f) => UP.includes(f)).length ? 'The last three rate certainty up
     const [found, twice] = data.factors.filter((x) => x.factor.trim().toLowerCase() === f);
     if (!found || twice || !FACTORS[f].includes(found.levels)) return [f, { levels: '', reason: '', refs: [], fault: 'no usable suggestion' }];
     const refs = found.refs.map(({ paper, quote }) => ({ paper: paper.trim(), quote, ...(supported(review, body, { paper, quote }) ? { fault: 'quote not found' } : {}) }));
-    const fault = refs.some((r) => r.fault) ? 'quote not found' : found.levels && !refs.length ? 'no passage given' : '';
+    const fault = refs.some((r) => r.fault) ? 'quote not found' : unfound(found.reason, refs, trials) ? 'number not found' : found.levels && !refs.length ? 'no passage given' : '';
     return [f, { levels: String(found.levels), reason: found.reason.trim(), refs, ...(fault ? { fault } : {}) }];
   }));
 }
@@ -362,8 +379,14 @@ ${names.filter((f) => UP.includes(f)).length ? 'The last three rate certainty up
 export const draftId = ({ confirmed, ...draft }) => `d-${sha(JSON.stringify(draft)).slice(0, 12)}`;
 const itemsOf = (entry) => [...(entry.factors ? Object.keys(entry.factors) : Object.keys(TOOLS[entry.tool].domains)), 'overall'];
 
+// Everyone who has judged anything with one tool (or "grade") and outcome. With two of them, one alone settles nothing.
+const reviewers = (review, kind, outcome) => [...new Set(Object.entries((kind === 'grade' ? review.judgements?.grade : review.judgements?.bias) ?? {})
+  .filter(([key, e]) => ofOutcome(key, outcome) && (kind === 'grade' || e.tool === kind)).flatMap(([, e]) => Object.keys(e.confirmed ?? {})))];
+const alone = (current, panel) => current.length === 1 && panel.length > 1
+  && `only ${current[0][0]} has judged it, ${panel.filter((w) => w !== current[0][0]).join(' and ')} also judge(s) this outcome`;
+
 // { why } while open, { why: '', items, by } once every reviewer of the present draft has finished and they agree.
-export function judged(entry, basis) {
+export function judged(entry, basis, panel = []) {
   if (!entry) return { why: 'not drafted' };
   const moved = changed(entry.basis, basis);
   const all = Object.entries(entry.confirmed ?? {});
@@ -378,20 +401,55 @@ export function judged(entry, basis) {
   const said = (c, i) => (c.items.overall.judgement === 'not reported' && i !== 'overall' ? '' : c.items[i].judgement);
   const differ = items.filter((i) => new Set(current.map(([, c]) => said(c, i))).size > 1);
   if (differ.length) return { why: `${current.map(([who]) => who).join(' and ')} differ on ${differ.join(', ')}` };
+  if (alone(current, panel)) return { why: alone(current, panel) };
   return { why: '', items: current[0][1].items, by: current.map(([who]) => who) };
 }
 
 export const biasKey = (outcome, trial) => `${outcomeKey(outcome)}|${trial.key}`;
 export const gradeKey = (outcome, design) => `${outcomeKey(outcome)}|${design}`;
 
+// What people confirmed of a trial's design. `value` once those who did so agree; `why` while it is open.
+export function designState(review, trial, panel = []) {
+  const entry = entryIn(review.judgements?.design, trial.key);
+  if (!entry) return { why: 'not drafted' };
+  const moved = changed(entry.basis, basisOf(review, trial, 'rob2'));
+  if (moved) return { why: `open again, ${moved}: draft it again` };
+  const id = draftId(entry);
+  const current = Object.entries(entry.confirmed ?? {}).filter(([, c]) => c.draft === id);
+  const state = { entry, kind: entry.kind };
+  if (!current.length) return { ...state, why: 'the design is not confirmed' };
+  const values = [...new Set(current.map(([, c]) => c.judgement))];
+  if (values.length > 1) return { ...state, why: `${current.map(([who]) => who).join(' and ')} differ on design` };
+  return { ...state, value: values[0], why: alone(current, panel) ? `design: ${alone(current, panel)}` : '' };
+}
+
+const command = (review, tool, outcome) => `systematic bias ${review.topic} --tool ${tool} --outcome "${outcome}"`;
+// What to do about a design that the tool in hand does not fit.
+export function misfit(design, review, outcome, confirmed) {
+  const tool = toolFor(design);
+  const said = confirmed ? `the confirmed design is "${design}"` : `the AI reads the design as "${design}"`;
+  if (!tool) return `${said}: neither tool fits; ${confirmed ? '' : 'confirm or correct it in the sheet; '}exclude the study at pass 2 if it should not be in the review`;
+  return `${said}: ${confirmed ? '' : 'confirm or correct it in the sheet, then '}run ${command(review, tool, outcome)}`;
+}
+
 // The trials of one outcome with where their risk of bias stands.
 export function biasState(review, outcome) {
   return trialsOf(review).map((trial) => {
     const entry = entryIn(review.judgements?.bias, biasKey(outcome, trial));
-    const state = judged(entry, entry && basisOf(review, trial, entry.tool));
-    // A trial named or regrouped since it was assessed has another key: say what it was.
-    const before = !entry && Object.entries(review.judgements?.bias ?? {}).find(([key, e]) => key.startsWith(`${outcomeKey(outcome)}|`) && trial.records.some((r) => e.basis[r.id]))?.[1];
-    return { ...trial, entry, ...state, ...(before ? { why: `open again, its papers were assessed as ${before.trial}: draft it again` } : {}) };
+    const panel = entry ? reviewers(review, entry.tool, outcome) : [];
+    const design = designState(review, trial, panel);
+    const state = judged(entry, entry && basisOf(review, trial, entry.tool), panel);
+    const fits = !design.value || (entry && toolFor(design.value) === entry.tool && variantOf(design.value) === (entry.variant ?? ''));
+    let { why } = state;
+    if (!entry) {
+      // A trial named or regrouped since it was assessed has another key: say what it was.
+      const before = Object.entries(review.judgements?.bias ?? {}).find(([key, e]) => ofOutcome(key, outcome) && trial.records.some((r) => e.basis[r.id]))?.[1];
+      if (before) why = `open again, its papers were assessed as ${before.trial}: draft it again`;
+      else if (design.value) why = `not drafted: ${misfit(design.value, review, outcome, true)}`;
+      else if (design.kind) why = `not drafted: ${misfit(design.kind, review, outcome)}`;
+    } else if (!fits) why = misfit(design.value, review, outcome, true);
+    else why ||= design.why;
+    return { ...trial, ...state, entry, why };
   });
 }
 
@@ -406,24 +464,30 @@ export function bodies(review, outcome) {
       const all = trials.filter((t) => (t.entry.tool === 'rob2' ? 'randomised' : 'non-randomised') === design);
       // A trial people confirmed as not reporting the outcome is part of the basis, not of the body.
       const basis = Object.fromEntries(all.map((t) => [t.label, [draftId(t.entry), ...Object.values(t.items).map((i) => i.judgement)].join(' ')]));
-      const contributing = all.filter((t) => t.items.overall.judgement !== 'not reported').map((t) => ({
+      const reporting = all.filter((t) => t.items.overall.judgement !== 'not reported');
+      // ROBINS-I: a study at critical risk of bias goes into no synthesis.
+      const contributing = reporting.filter((t) => t.items.overall.judgement !== 'critical').map((t) => ({
         ...t, bias: Object.fromEntries(Object.entries(t.items).map(([i, v]) => [i, v.judgement])), results: t.entry.results.filter((r) => !r.fault),
       }));
-      return { design, basis, trials: contributing };
-    }).filter((b) => b.trials.length),
+      return { design, basis, trials: contributing, leftOut: reporting.filter((t) => t.items.overall.judgement === 'critical').map((t) => t.label) };
+    }).filter((b) => b.trials.length || b.leftOut.length),
   };
 }
 function gradeChanged(before, now) {
   const moved = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter((t) => before[t] !== now[t]);
   return moved.length ? `the risk of bias or the set of trials changed (${moved.join(', ')})` : '';
 }
-export function gradeJudged(entry, body) {
+export function gradeJudged(review, outcome, body) {
+  const entry = entryIn(review.judgements?.grade, gradeKey(outcome, body.design));
   if (!entry) return { why: 'not drafted' };
   const moved = gradeChanged(entry.basis, body.basis);
-  return moved ? { why: `open again, ${moved}: draft it again` } : judged(entry, entry.basis);
+  return moved ? { why: `open again, ${moved}: draft it again` } : judged(entry, entry.basis, reviewers(review, 'grade', outcome));
 }
 
 export const namedOutcomes = (review) => [review.question?.outcomes ?? []].flat().filter((o) => typeof o === 'string' && outcomeKey(o));
+// The one spelling of an outcome: the question's, else the one it was first drafted under.
+export const outcomeName = (review, given) => [...namedOutcomes(review), ...Object.values(review.judgements?.bias ?? {}).map((e) => e.outcome)]
+  .find((o) => outcomeKey(o) === outcomeKey(given)) ?? given.replace(/\s+/g, ' ').trim();
 
 // Every open or unconfirmed judgement, one line each. prisma and report refuse on any; finish lists them.
 export function openJudgements(review) {
@@ -435,8 +499,8 @@ export function openJudgements(review) {
   return [...outcomes.values()].flatMap((outcome) => {
     const found = bodies(review, outcome);
     if (found.waiting.length) return [...found.waiting.map((t) => `risk of bias, "${outcome}", ${t.label}: ${t.why}`), `GRADE, "${outcome}": no level until every trial's risk of bias is confirmed`];
-    return found.bodies.flatMap((body) => {
-      const { why } = gradeJudged(entryIn(review.judgements?.grade, gradeKey(outcome, body.design)), body);
+    return found.bodies.filter((b) => b.trials.length).flatMap((body) => {
+      const { why } = gradeJudged(review, outcome, body);
       return why ? [`GRADE, "${outcome}", ${body.design}: ${why}`] : [];
     });
   });
@@ -452,7 +516,7 @@ function biasRow(entry, item) {
   const T = TOOLS[entry.tool];
   if (item === 'overall') {
     const results = entry.results.map((r) => `${r.value}${r.fault ? ` (${r.fault})` : ''} ${quoted(r)}`).join('\n') || 'no result for this outcome found: if the study reports none, type "not reported"';
-    return ['overall', [entry.design, ...entry.flags, `results: ${results}`].join('\n'), 'computed on confirm from your domain judgements', entry.tool === 'robins-i' ? CRITERIA.overall : 'high if any domain is high, or if several with some concerns lower confidence substantially; low only if all are low'];
+    return ['overall', [...entry.flags, `results: ${results}`].join('\n'), 'computed on confirm from your domain judgements', entry.tool === 'robins-i' ? CRITERIA.overall : 'high if any domain is high, or if several with some concerns lower confidence substantially; low only if all are low'];
   }
   const n = item.slice(1);
   const lines = Object.entries(entry.answers).filter(([q]) => q.startsWith(`${n}.`)).map(([q, x]) => `${q} ${T.questions[q]} -> ${x.answer}${x.fault ? `: ${x.fault}` : ''}${x.quote ? ` ${quoted(x)}` : ''}${x.why ? ` (${x.why})` : ''}`);
@@ -460,29 +524,49 @@ function biasRow(entry, item) {
   return [`${item} ${T.domains[item]}`, lines.join('\n'), entry.computed[item] || open, entry.tool === 'robins-i' ? CRITERIA[item] : ''];
 }
 function gradeRow(entry, item) {
-  if (item === 'overall') return ['overall certainty', `starts ${entry.design === 'randomised' ? 'high' : 'low'}; trials: ${Object.keys(entry.basis).join(', ')}`, 'computed on confirm from your rows', CERTAINTY.join(', ')];
+  const leftOut = entry.leftOut.length ? `left out, critical risk of bias: ${entry.leftOut.join(', ')}` : '';
+  if (item === 'overall') return ['overall certainty', [`starts ${entry.design === 'randomised' ? 'high' : 'low'}`, `trials: ${Object.keys(entry.trials).join(', ')}`, leftOut].filter(Boolean).join('; '), 'computed on confirm from your rows', CERTAINTY.join(', ')];
   const f = entry.factors[item];
-  return [item, [f.reason, ...f.refs.map((r) => `${quoted(r)}${r.fault ? `: ${r.fault}` : ''}`)].join('\n'), f.fault ? `${f.levels || '-'}: ${f.fault}` : f.levels, `levels ${UP.includes(item) ? 'up' : 'down'}: ${FACTORS[item].join(', ')}`];
+  const bias = item === 'risk_of_bias' ? [`confirmed risk of bias: ${Object.entries(entry.trials).map(([t, j]) => `${t} ${j}`).join('; ')}`, leftOut] : [];
+  return [item, [...bias.filter(Boolean), f.reason, ...f.refs.map((r) => `${quoted(r)}${r.fault ? `: ${r.fault}` : ''}`)].join('\n'), f.fault ? `${f.levels || '-'}: ${f.fault}` : f.levels, `levels ${UP.includes(item) ? 'up' : 'down'}: ${FACTORS[item].join(', ')}`];
 }
 
-// One reviewer's sheet of one tool and outcome: their own answers to the present draft, nobody else's.
+const designRow = (d) => ['design', `AI reads: ${d.kind} [${d.paper}] "${d.quote}"`, d.kind, DESIGNS.join(', ')];
+const rowOf = (entry, item) => (item === 'design' ? designRow(entry) : (entry.factors ? gradeRow : biasRow)(entry, item));
+
+// What can be judged now with one tool (or "grade") and outcome, by row id. `moved`: its draft is out of date.
+function openRows(review, kind, outcome) {
+  const rows = new Map();
+  const put = (label, item, key, entry, moved) => rows.set(`${label}|${item}`, { key, entry, item, label, moved });
+  if (kind === 'grade') {
+    const found = bodies(review, outcome).bodies;
+    for (const [key, entry] of Object.entries(review.judgements?.grade ?? {}).filter(([key]) => ofOutcome(key, outcome))) {
+      const body = found.find((b) => b.design === entry.design && b.trials.length);
+      for (const item of itemsOf(entry)) put(entry.design, item, key, entry, !body || !!gradeChanged(entry.basis, body.basis));
+    }
+    return rows;
+  }
+  for (const trial of trialsOf(review)) {
+    const design = designState(review, trial);
+    if (design.entry) put(trial.label, 'design', trial.key, design.entry, false);
+    const key = biasKey(outcome, trial);
+    const entry = entryIn(review.judgements?.bias, key);
+    if (entry?.tool !== kind) continue;
+    const moved = !!changed(entry.basis, basisOf(review, trial, kind));
+    for (const item of itemsOf(entry)) put(trial.label, item, key, entry, moved);
+  }
+  return rows;
+}
+
+// One reviewer's sheet of one tool and outcome: their own answers to the present drafts, nobody else's.
 export function judgementSheet(review, kind, outcome, reviewer, semicolon) {
   const who = initials(reviewer);
-  const map = kind === 'grade' ? review.judgements?.grade : review.judgements?.bias;
-  const entries = Object.entries(map ?? {}).filter(([key, e]) => key.startsWith(`${outcomeKey(outcome)}|`) && (kind === 'grade' || e.tool === kind));
-  const trials = new Map(trialsOf(review).map((t) => [biasKey(outcome, t), t]));
-  const rows = entries.flatMap(([key, entry]) => {
-    // A draft made from other texts is not offered for confirmation.
-    if (kind !== 'grade' && (!trials.has(key) || changed(entry.basis, basisOf(review, trials.get(key), kind)))) return [];
-    const body = kind === 'grade' && bodies(review, outcome).bodies.find((b) => b.design === entry.design);
-    if (kind === 'grade' && (!body || gradeChanged(entry.basis, body.basis))) return [];
-    const id = draftId(entry);
-    const mine = entry.confirmed?.[who]?.draft === id ? entry.confirmed[who].items : {};
-    const label = kind === 'grade' ? entry.design : entry.trial;
-    return itemsOf(entry).map((item) => {
-      const [title, draft, computed, criteria] = (kind === 'grade' ? gradeRow : biasRow)(entry, item);
-      return [`${label}|${item}`, label, title, mine[item] ? `confirmed by ${who}` : 'AI draft', draft, computed, criteria, mine[item]?.judgement, mine[item]?.reason, id, nameOfSheet(review, kind, who, entry.outcome)];
-    });
+  // A draft made from other texts is not offered for confirmation.
+  const rows = [...openRows(review, kind, outcome)].filter(([, r]) => !r.moved).map(([id, { entry, item, label }]) => {
+    const current = entry.confirmed?.[who]?.draft === draftId(entry) ? entry.confirmed[who] : null;
+    const mine = item === 'design' ? current : current?.items[item];
+    const [title, draft, computed, criteria] = rowOf(entry, item);
+    return [id, label, title, mine ? `confirmed by ${who}` : 'AI draft', draft, computed, criteria, mine?.judgement, mine?.reason, draftId(entry), nameOfSheet(review, kind, who, outcome)];
   });
   if (!rows.length) return null;
   return sheet([['id', 'trial', 'item', 'status', 'draft answers', 'computed', 'criteria', 'judgement', 'reason', 'draft', 'sheet'], ...rows], semicolon);
@@ -492,20 +576,12 @@ export function judgementSheet(review, kind, outcome, reviewer, semicolon) {
 export function confirm(review, reviewer, rows) {
   const who = initials(reviewer);
   const problems = [];
-  const lines = table(rows, ['id', 'judgement', 'reason', 'draft', 'sheet'], problems);
+  const lines = table(rows, ['id', 'item', 'judgement', 'reason', 'draft', 'sheet'], problems);
   const [, kind, outcome] = lines[0]?.sheet.match(/^\S+ (rob2|robins-i|grade) \S+ outcome (.+)$/i) ?? fail('the "sheet" column does not name a judgement sheet: use a file written by systematic bias or grade');
   const tool = kind.toLowerCase();
   const expected = nameOfSheet(review, tool, who, outcome);
-  const map = (tool === 'grade' ? review.judgements?.grade : review.judgements?.bias) ?? {};
-  const trials = tool === 'grade' ? bodies(review, outcome).bodies : trialsOf(review);
-  const found = new Map();
-  for (const [key, entry] of Object.entries(map)) {
-    if (!key.startsWith(`${outcomeKey(outcome)}|`) || (tool !== 'grade' && entry.tool !== tool)) continue;
-    const body = tool === 'grade' ? trials.find((b) => b.design === entry.design) : trials.find((t) => biasKey(outcome, t) === key);
-    const moved = !body || (tool === 'grade' ? gradeChanged(entry.basis, body.basis) : changed(entry.basis, basisOf(review, body, tool)));
-    for (const item of itemsOf(entry)) found.set(`${tool === 'grade' ? entry.design : entry.trial}|${item}`, { key, entry, item, moved });
-  }
-  const seen = new Set(); const touched = new Map();
+  const found = openRows(review, tool, outcome);
+  const seen = new Set(); const touched = new Map(); const designs = [];
   let empty = 0;
   const at = new Date().toISOString();
   for (const line of lines) {
@@ -516,16 +592,32 @@ export function confirm(review, reviewer, rows) {
     if (seen.has(line.id)) { no('is in the file twice'); continue; }
     seen.add(line.id);
     const { key, entry, item, moved } = hit;
+    if (line.item !== rowOf(entry, item)[0]) { no(`the "item" column says "${line.item}": the id and item of a row must stay together`); continue; }
     if (!line.judgement) {
-      if (line.reason && line.reason !== entry.confirmed?.[who]?.items[item]?.reason) no('has a reason but no judgement: fill in the judgement ("accept" takes the computed one), or empty the row');
+      const old = item === 'design' ? entry.confirmed?.[who] : entry.confirmed?.[who]?.items[item];
+      if (line.reason && line.reason !== old?.reason) no('has a reason but no judgement: fill in the judgement ("accept" takes the computed one), or empty the row');
       else empty++;
       continue;
     }
     if (moved || line.draft !== draftId(entry)) { no(`the draft changed since this sheet was written: run ${tool === 'grade' ? 'grade' : 'bias'} again for a new sheet`); continue; }
+    if (item === 'design') { designs.push({ key, entry, line, no }); continue; }
     if (!touched.has(key)) touched.set(key, { entry, id: line.draft, given: [] });
     touched.get(key).given.push({ item, line, no });
   }
   let taken = 0;
+  for (const { key, entry, line, no } of designs) {
+    const said = line.judgement.toLowerCase().replace(/\s+/g, ' ');
+    const value = said === 'accept' ? entry.kind : said;
+    if (!DESIGNS.includes(value)) { no(`"${line.judgement}" is not accept, ${DESIGNS.join(', ')}`); continue; }
+    const old = entry.confirmed?.[who];
+    const why = old && old.judgement !== value && line.reason === old.reason ? '' : line.reason;
+    if (value !== entry.kind && !why) { no(`a reason is required: it corrects the AI's "${entry.kind}"`); continue; }
+    (entry.confirmed ??= {})[who] = { draft: draftId(entry), judgement: value, reason: why, at };
+    taken++;
+    // Whoever confirms a design has judged with this tool and outcome, also before any other row.
+    const bias = entryIn(review.judgements.bias, `${outcomeKey(outcome)}|${key}`);
+    if (bias?.tool === tool && bias.confirmed?.[who]?.draft !== draftId(bias)) (bias.confirmed ??= {})[who] = { draft: draftId(bias), items: {}, at };
+  }
   for (const { entry, id, given } of touched.values()) {
     const old = entry.confirmed?.[who];
     const items = old?.draft === id ? { ...old.items } : {};
@@ -565,10 +657,10 @@ function computedFor(entry, item, items) {
 function reasonNeeded(entry, item, value, computed) {
   if (entry.factors) {
     if (item === 'overall') return false;
-    return (value !== entry.factors[item].levels && 'it differs from the AI draft') || (entry.factors[item].fault && value !== '0' && 'the draft\'s passage was not found');
+    return (value !== entry.factors[item].levels && 'it differs from the AI draft') || (entry.factors[item].fault && `the draft has "${entry.factors[item].fault}"`);
   }
   if (entry.variant) return `this ${entry.variant} trial is judged outside the draft: say how`;
-  if (value === 'not reported') return entry.results.some((r) => !r.fault) && 'the draft found a result for this outcome';
+  if (value === 'not reported') return (entry.results.length && 'the draft found a result for this outcome') || (entry.abstractOnly && 'only an abstract was read');
   if (computed && value !== computed) return `the rule gives "${computed}"`;
   if (entry.abstractOnly && value === 'low') return 'only an abstract was read';
   if (entry.tool === 'robins-i' && item !== 'overall' && ['serious', 'critical'].includes(value)) return 'ROBINS-I asks for one with serious or critical';
@@ -592,13 +684,39 @@ function consistent(entry, items) {
   return total.reason ? null : `overall "${total.judgement}" differs from "${computed}" which your rows give: a reason is required`;
 }
 
+// Removes one person's answers of one tool and outcome, with the designs they confirmed for that tool where nothing else rests on them.
 export function withdrawJudgements(review, kind, outcome, reviewer) {
   const who = initials(reviewer);
-  const removed = [];
-  for (const [key, entry] of Object.entries((kind === 'grade' ? review.judgements?.grade : review.judgements?.bias) ?? {})) {
-    if (!key.startsWith(`${outcomeKey(outcome)}|`) || (kind !== 'grade' && entry.tool !== kind) || !entry.confirmed?.[who]) continue;
+  const removed = new Set();
+  const all = Object.entries((kind === 'grade' ? review.judgements?.grade : review.judgements?.bias) ?? {});
+  for (const [key, entry] of all) {
+    if (!ofOutcome(key, outcome) || (kind !== 'grade' && entry.tool !== kind) || !entry.confirmed?.[who]) continue;
     delete entry.confirmed[who];
-    removed.push(kind === 'grade' ? entry.design : entry.trial);
+    removed.add(kind === 'grade' ? entry.design : entry.trial);
   }
-  return { reviewer: who, removed };
+  for (const [key, design] of Object.entries((kind !== 'grade' && review.judgements?.design) || {})) {
+    const mine = design.confirmed?.[who];
+    // A correction to the other tool is what that tool waits for: it stays.
+    if (!mine || toolFor(mine.judgement) !== kind || all.some(([k, e]) => k.endsWith(`|${key}`) && e.confirmed?.[who])) continue;
+    delete design.confirmed[who];
+    removed.add(design.trial);
+  }
+  return { reviewer: who, removed: [...removed] };
+}
+
+// The reviewers whose answers a draft holds; a design confirmed beside it is kept apart.
+export const answeredBy = (entry) => Object.entries(entry?.confirmed ?? {}).filter(([, c]) => Object.keys(c.items).length).map(([who]) => who);
+
+// Removes drafts of one outcome: all, or of one tool or trial. Never one that holds a person's answers.
+export function dropDrafts(review, outcome, { tool, trial }) {
+  const found = ['bias', 'grade'].flatMap((map) => Object.entries(review.judgements?.[map] ?? {})
+    .filter(([key, e]) => ofOutcome(key, outcome) && (!tool || (map === 'grade' ? 'grade' : e.tool) === tool) && (!trial || (map === 'bias' && trialKey(e.trial) === trialKey(trial))))
+    .map(([key, e]) => ({ map, key, kind: map === 'grade' ? 'grade' : e.tool, label: map === 'grade' ? e.design : e.trial, who: answeredBy(e) })));
+  const held = found.filter((f) => f.who.length);
+  if (held.length) {
+    const ways = [...new Set(held.flatMap((f) => f.who.map((w) => `systematic withdraw ${review.topic} --tool ${f.kind} --outcome "${outcome}" --reviewer ${w} --yes`)))];
+    fail(`nothing removed: ${held.map((f) => `${f.kind} ${f.label} holds answers of ${f.who.join(' and ')}`).join('; ')}: withdraw them first (${ways.join('; ')})`);
+  }
+  for (const { map, key } of found) delete review.judgements[map][key];
+  return found.map((f) => `${f.kind} ${f.label}`);
 }

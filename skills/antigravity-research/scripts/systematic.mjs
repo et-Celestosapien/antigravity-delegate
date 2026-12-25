@@ -24,11 +24,12 @@ systematic withdraw <topic> --pass 1|2 --reviewer <initials> [--yes]   removes t
 systematic collect <topic> --pass 1|2 --reviewer <initials> --file <csv>   reads their decisions
 systematic agree <topic> --pass 1|2 [--file <csv>] [--semicolon]   settles equal answers, writes the disagreements; --file reads them decided
 Risk of bias and certainty, per outcome. Drafts are the AI's; only what a person confirms counts:
-systematic bias <topic> --tool rob2|robins-i --outcome "<outcome>" [--reviewer <initials>] [--confounders "a; b"] [--semicolon]   rob2: randomised trials;
+systematic bias <topic> --tool rob2|robins-i --outcome "<outcome>" [--reviewer <initials>] [--confounders "a; b"] [--redo <trial>] [--semicolon]   rob2: randomised trials;
                                                      robins-i: the others, with the confounders of the question or --confounders
 systematic grade <topic> --outcome "<outcome>" [--reviewer <initials>] [--semicolon]   once every trial's risk of bias is confirmed
 systematic confirm <topic> --file <csv> --reviewer <initials>   reads a filled bias or grade sheet
-systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]   removes that person's judgements`;
+systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]   removes that person's judgements
+systematic drop <topic> --outcome "<outcome>" [--tool rob2|robins-i|grade] [--trial <trial>] [--yes]   removes drafts nobody has judged`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -189,12 +190,20 @@ function agreeCommand(topic, o) {
   });
 }
 
-// Where the question names its outcomes, only those: a mistyped one would stay open for good.
-function outcomeOf(topic, o) {
+// Outcomes that differ only in case or spacing are one, under one spelling.
+function anyOutcome(review, o) {
   if (!judgements.outcomeKey(o.outcome ?? '')) fail('--outcome "<outcome>" is required');
-  const named = judgements.namedOutcomes(load(topic));
-  if (named.length && !named.some((n) => judgements.outcomeKey(n) === judgements.outcomeKey(o.outcome))) fail(`"${o.outcome}" is not an outcome of the question: ${named.join('; ')}`);
-  return o.outcome.replace(/\s+/g, ' ').trim();
+  return judgements.outcomeName(review, o.outcome);
+}
+// Where the question names its outcomes, only those are drafted: a mistyped one would stay open.
+function outcomeOf(topic, o) {
+  const review = load(topic);
+  const outcome = anyOutcome(review, o);
+  const named = judgements.namedOutcomes(review);
+  const keys = named.map(judgements.outcomeKey);
+  if (new Set(keys).size < keys.length) fail(`the question names an outcome twice (only case or spacing differ): ${named.join('; ')}`);
+  if (named.length && !keys.includes(judgements.outcomeKey(outcome))) fail(`"${o.outcome}" is not an outcome of the question: ${named.join('; ')}`);
+  return outcome;
 }
 // The person's sheet of what is drafted, when a reviewer is named.
 function judgementFile(topic, kind, outcome, o) {
@@ -212,31 +221,56 @@ const failures = (failed) => {
   return { failed };
 };
 
+const withdrawal = (topic, entry, outcome) => judgements.answeredBy(entry).map((who) => `systematic withdraw ${topic} --tool ${entry.tool} --outcome "${outcome}" --reviewer ${who} --yes`).join('; ');
+
 async function bias(topic, o) {
   opened(topic);
   const tool = Object.hasOwn(judgements.TOOLS, o.tool ?? '') ? o.tool : fail('--tool must be rob2 (randomised trials) or robins-i (others)');
   const outcome = outcomeOf(topic, o);
   if (o.reviewer) initials(o.reviewer);
-  if (o.confounders !== undefined) update(topic, (review) => { (review.judgements ??= {}).confounders = o.confounders.split(';').map((c) => c.trim()).filter(Boolean); });
+  if (o.confounders !== undefined) {
+    const named = o.confounders.split(';').map((c) => c.trim()).filter(Boolean);
+    if (!named.length) fail('--confounders names none');
+    update(topic, (review) => { (review.judgements ??= {}).confounders = named; });
+  }
   const review = load(topic);
   if (tool === 'robins-i' && !judgements.confounders(review).length) fail('ROBINS-I needs the confounding domains the review authors set: add "confounders" to the question, or give --confounders "a; b"');
   const trials = judgements.biasState(review, outcome);
   if (!trials.length) fail('no study is included yet: screen, fetch and agree pass 2 first');
+  const only = o.redo === undefined ? null : trials.find((t) => judgements.outcomeKey(t.label) === judgements.outcomeKey(o.redo))
+    ?? fail(`--redo: no trial "${o.redo}": ${trials.map((t) => t.label).join('; ')}`);
+  if (only && judgements.answeredBy(only.entry).length) fail(`${only.label} holds answers of ${judgements.answeredBy(only.entry).join(' and ')}: withdraw them first (${withdrawal(topic, only.entry, outcome)})`);
   const skipped = []; const failed = []; const queue = [];
-  for (const t of trials) {
+  for (const t of only ? [only] : trials) {
     if (!t.records.some((r) => judgements.textOf(review, r))) { skipped.push(`${t.label}: no text of any of its papers (research fetch)`); continue; }
+    // A design people confirmed decides the tool; one only drafted is kept until a person says otherwise.
+    const design = judgements.designState(review, t);
+    const known = design.value ?? (only && !Object.keys(design.entry?.confirmed ?? {}).length ? undefined : design.kind);
+    if (t.entry && t.entry.tool !== tool && judgements.answeredBy(t.entry).length) {
+      skipped.push(`${t.label}: it has a ${t.entry.tool} draft with judgements of ${judgements.answeredBy(t.entry).join(' and ')}: ${withdrawal(topic, t.entry, outcome)} first`);
+      continue;
+    }
+    if (known && judgements.toolFor(known) !== tool) { skipped.push(`${t.label}: ${judgements.misfit(known, review, outcome, !!design.value)}`); continue; }
     const current = t.entry && JSON.stringify(t.entry.basis) === JSON.stringify(judgements.basisOf(review, t, t.entry.tool));
-    if (current && t.entry.tool === tool) continue;
-    if (current && !t.why) { skipped.push(`${t.label}: confirmed under ${t.entry.tool}`); continue; }
-    queue.push(t);
+    if (!only && current && t.entry.tool === tool && (!known || (t.entry.variant ?? '') === (['cluster', 'crossover'].includes(known) ? known : ''))) continue;
+    queue.push({ ...t, design: known });
   }
   await lanes(queue, 'bias', failed, async (trial, model) => {
-    const done = await judgements.draftBias({ review, trial, tool, outcome, model });
-    if (done.skipped) { skipped.push(`${trial.label}: ${done.skipped}`); return; }
+    const done = await judgements.draftBias({ review, trial, tool, outcome, design: trial.design, model });
+    if (done.skipped) skipped.push(`${trial.label}: ${done.skipped}`);
     update(topic, (now) => {
-      const map = ((now.judgements ??= {}).bias ??= {});
+      const state = (now.judgements ??= {});
+      if (done.claim) {
+        const designs = (state.design ??= {});
+        const confirmed = designs[trial.key]?.confirmed;
+        designs[trial.key] = { ...done.claim, ...(confirmed ? { confirmed } : {}) };
+      }
+      if (!done.entry) return;
+      const map = (state.bias ??= {});
       const key = judgements.biasKey(outcome, trial);
-      map[key] = { ...done.entry, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
+      // Judged meanwhile under the other tool: left as it is.
+      if (map[key] && map[key].tool !== tool && judgements.answeredBy(map[key]).length) return;
+      map[key] = { ...done.entry, ...(map[key]?.tool === tool && map[key].confirmed ? { confirmed: map[key].confirmed } : {}) };
     });
   });
   const state = judgements.biasState(load(topic), outcome);
@@ -256,15 +290,16 @@ async function grade(topic, o) {
   if (!found.bodies.length) fail(`no included study reports "${outcome}": nothing to grade`);
   const failed = [];
   const queue = found.bodies.filter((b) => {
-    const entry = review.judgements.grade?.[judgements.gradeKey(outcome, b.design)];
-    return !entry || judgements.gradeJudged(entry, b).why.startsWith('open again, the risk');
+    const { why } = judgements.gradeJudged(review, outcome, b);
+    return b.trials.length && (why === 'not drafted' || why.startsWith('open again, the risk'));
   }).map((b) => ({ ...b, records: b.trials.flatMap((t) => t.records) }));
   await lanes(queue, 'grade', failed, async (body, model) => {
     const factors = await judgements.draftGrade({ review, design: body.design, outcome, trials: body.trials, model });
     update(topic, (now) => {
       const map = (now.judgements.grade ??= {});
       const key = judgements.gradeKey(outcome, body.design);
-      map[key] = { outcome, design: body.design, basis: body.basis, factors, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
+      const trials = Object.fromEntries(body.trials.map((t) => [t.label, t.bias.overall]));
+      map[key] = { outcome, design: body.design, basis: body.basis, trials, leftOut: body.leftOut, factors, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
     });
   });
   return {
@@ -274,8 +309,10 @@ async function grade(topic, o) {
   };
 }
 const gradeLines = (review, outcome) => judgements.bodies(review, outcome).bodies.map((b) => {
-  const done = judgements.gradeJudged(review.judgements?.grade?.[judgements.gradeKey(outcome, b.design)], b);
-  return { design: b.design, trials: b.trials.map((t) => t.label), ...(done.why ? { state: done.why } : { certainty: done.items.overall.judgement, confirmedBy: done.by }) };
+  const body = { design: b.design, trials: b.trials.map((t) => t.label), ...(b.leftOut.length ? { leftOut: b.leftOut, leftOutWhy: 'critical risk of bias' } : {}) };
+  if (!b.trials.length) return { ...body, certainty: 'none: every study that reports the outcome is at critical risk of bias' };
+  const done = judgements.gradeJudged(review, outcome, b);
+  return { ...body, ...(done.why ? { state: done.why } : { certainty: done.items.overall.judgement, confirmedBy: done.by }) };
 });
 
 function confirmCommand(topic, o) {
@@ -291,11 +328,22 @@ function confirmCommand(topic, o) {
   return { ...done, ...state, openJudgements: { count: open.length, first: open.slice(0, 20) } };
 }
 
+const checkTool = (tool) => tool === 'grade' || Object.hasOwn(judgements.TOOLS, tool) || fail('--tool must be rob2, robins-i or grade');
+
+function drop(topic, o) {
+  opened(topic);
+  if (o.tool !== undefined) checkTool(o.tool);
+  const outcome = anyOutcome(load(topic), o);
+  const run = (review) => judgements.dropDrafts(review, outcome, o);
+  const done = o.yes ? update(topic, run) : run(load(topic));
+  return { outcome, [o.yes ? 'removed' : 'wouldRemove']: done, ...(o.yes ? {} : { note: 'nothing changed: run again with --yes to remove' }) };
+}
+
 function withdrawCommand(topic, o) {
   opened(topic);
   if (o.tool !== undefined) {
-    if (o.tool !== 'grade' && !Object.hasOwn(judgements.TOOLS, o.tool)) fail('--tool must be rob2, robins-i or grade');
-    const outcome = outcomeOf(topic, o);
+    checkTool(o.tool);
+    const outcome = anyOutcome(load(topic), o);
     const reviewer = initials(o.reviewer);
     const run = (review) => judgements.withdrawJudgements(review, o.tool, outcome, reviewer);
     const done = o.yes ? update(topic, run) : run(load(topic));
@@ -316,10 +364,10 @@ function withdrawCommand(topic, o) {
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const one = { type: 'string' }; const flag = { type: 'boolean' };
-    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one } });
+    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one, redo: one, trial: one } });
     const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
       suggest: () => suggest(topic, values), sheet: () => sheetCommand(topic, values), collect: () => collectCommand(topic, values), agree: () => agreeCommand(topic, values),
-      withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values) };
+      withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values), drop: () => drop(topic, values) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);
   } catch (error) {
     console.error(`systematic: ${error.message.replace(/\s*\n\s*/g, ' ')}`);

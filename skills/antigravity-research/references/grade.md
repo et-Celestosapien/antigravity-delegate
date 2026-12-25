@@ -5,6 +5,10 @@ The wording below is ours.
 
 **Start:** randomised trials high, other studies low. With ROBINS-I the Handbook also allows every design to start high, then usually two levels down for non-randomised studies; this script does not do that. Randomised and non-randomised studies are rated as separate bodies of evidence.
 
+A study judged at critical risk of bias goes into no body of evidence and is named as left out; if only such studies remain there is no level.
+
+A number in a drafted reason must be in a quote it refers to or in the results of a study it quotes; otherwise the row says "number not found", cannot be accepted, and the person writes the reason.
+
 **Down** (0, 1 = serious, 2 = very serious):
 - `risk_of_bias`: limitations in the studies, from the confirmed RoB 2 or ROBINS-I judgements.
 - `inconsistency`: unexplained differences between the results.

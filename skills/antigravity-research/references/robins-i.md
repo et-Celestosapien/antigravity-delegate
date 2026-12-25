@@ -10,36 +10,36 @@ Answers: yes, probably yes, probably no, no, no information (1.1 has no "no info
 
 | No. | What it asks | Asked when |
 |---|---|---|
-| 1.1 | Could the effect be confounded? | always |
-| 1.2 | Was follow-up split by intervention received? | 1.1 yes |
-| 1.3 | Were switches or stops likely tied to prognostic factors? | 1.2 yes |
-| 1.4 | Suitable method controlling all important domains? | 1.1 yes, and 1.2 or 1.3 no |
-| 1.5 | Were those domains measured validly and reliably? | 1.4 yes |
-| 1.6 | Control for post-intervention variables the intervention could affect? | as 1.4 |
-| 1.7 | Method also handling time-varying confounding? | 1.3 yes |
-| 1.8 | Were those domains measured validly and reliably? | 1.7 yes |
-| 2.1 | Selection based on characteristics seen after the start? | always |
-| 2.2 | Were they likely associated with the intervention? | 2.1 yes |
-| 2.3 | Likely influenced by the outcome or a cause of it? | 2.2 yes |
-| 2.4 | Did follow-up and intervention start together? | always |
-| 2.5 | Adjustment likely to correct selection bias? | 2.2 and 2.3 yes, or 2.4 no |
-| 3.1 | Intervention groups clearly defined? | always |
-| 3.2 | Group information recorded at the start? | always |
-| 3.3 | Classification affected by knowing outcome or risk? | always |
-| 4.1 | Departures beyond usual practice? | always |
-| 4.2 | Unbalanced and likely to have affected the outcome? | 4.1 yes |
-| 5.1 | Outcome data for all or nearly all? | always |
-| 5.2 | Excluded for missing intervention status? | always |
-| 5.3 | Excluded for other missing variables? | always |
-| 5.4 | Similar proportion and reasons across groups? | 5.1 no, or 5.2 or 5.3 yes |
-| 5.5 | Evidence of robustness to the missing data? | as 5.4 |
-| 6.1 | Could knowledge of the intervention influence the measure? | always |
-| 6.2 | Did assessors know the intervention? | always |
-| 6.3 | Comparable assessment methods across groups? | always |
-| 6.4 | Measurement error related to intervention? | always |
-| 7.1 | Estimate picked from several measurements? | always |
-| 7.2 | Picked from several analyses? | always |
-| 7.3 | Picked from several subgroups? | always |
+| 1.1 | Is there any room for confounding in this comparison? | always |
+| 1.2 | Was each person's observation time divided by which treatment they were on at the time? | 1.1 yes |
+| 1.3 | Did people probably change or stop treatment for reasons that also bear on prognosis? | 1.2 yes |
+| 1.4 | Was an analysis used that properly adjusts for every confounding domain that matters? | 1.1 yes, and 1.2 or 1.3 no |
+| 1.5 | Are the variables used for adjustment sound and dependable measures of those domains? | 1.4 yes |
+| 1.6 | Was there adjustment for things that happened after treatment began and may result from it? | as 1.4 |
+| 1.7 | Does the analysis adjust for all those domains, also where they vary over time? | 1.3 yes |
+| 1.8 | Under that time-varying analysis, are the adjustment variables sound and dependable? | 1.7 yes |
+| 2.1 | Did anything observed after treatment began decide who entered the study or the analysis? | always |
+| 2.2 | Is whatever decided entry linked to the treatment received? | 2.1 yes |
+| 2.3 | Is it also tied to the outcome, as consequence or as cause? | 2.2 yes |
+| 2.4 | For most people, does observation begin when the treatment begins? | always |
+| 2.5 | Do the methods probably repair the distortion from how people were selected? | 2.2 and 2.3 yes, or 2.4 no |
+| 3.1 | Is it unambiguous what each comparison group received? | always |
+| 3.2 | Was group membership written down at the time treatment began? | always |
+| 3.3 | Might knowing what happened later, or who was at risk, have affected group labels? | always |
+| 4.1 | Did care stray from the plan in ways ordinary practice would not? | always |
+| 4.2 | Were those strays lopsided enough between groups to shift the outcome? | 4.1 yes |
+| 5.1 | Is the outcome known for everyone, or very nearly? | always |
+| 5.2 | Was anyone dropped because it was unknown which treatment they had? | always |
+| 5.3 | Was anyone dropped because another variable the analysis needs was blank? | always |
+| 5.4 | Do the groups lose people in like numbers and for like reasons? | 5.1 no, or 5.2 or 5.3 yes |
+| 5.5 | Has it been shown that the gaps do not change the conclusion? | as 5.4 |
+| 6.1 | Is this a measure that awareness of treatment could sway? | always |
+| 6.2 | Did whoever judged the outcome know which treatment each person had? | always |
+| 6.3 | Was the outcome looked for alike in every group? | always |
+| 6.4 | Did measurement errors differ systematically with the treatment? | always |
+| 7.1 | Does this look chosen for its value among several ways of measuring? | always |
+| 7.2 | Does this look chosen for its value among several analyses? | always |
+| 7.3 | Does this look chosen for its value among several groups of people? | always |
 
 ## Judgements
 

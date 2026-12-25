@@ -4,34 +4,38 @@ Version: RoB 2 of 22 August 2019, for individually randomised parallel-group tri
 Pages read on 2026-12-25: https://www.riskofbias.info/welcome/rob-2-0-tool/current-version-of-rob-2 and the full guidance linked there (https://drive.google.com/open?id=19R9savfPdCHC8XLz2iiMvL_71lPJERWK), Tables 1, 3-6 and 9-14 and Figures 1, 2, 4, 5 and 7.
 RoB 2 is licensed CC BY-NC-ND 4.0: the wording below is ours, not the tool's. Use the official documents for the full explanation of each question.
 
+The AI drafts the design with its quote (randomised, not randomised, cluster, crossover, other); a person accepts or corrects it in the sheet's design row (a correction needs a reason). Only the confirmed design decides the tool and GRADE's start level.
+
 Cluster and crossover trials have their own versions (same site). `systematic bias` flags them and drafts no answers: judge them with that version and enter the result with a reason.
+
+A failed quote on any question that applies leaves its domain open. A judgement one person made alone opens again once a second reviewer judges with the same tool and outcome.
 
 Answers: yes, probably yes, probably no, no, no information. Below Y = yes or probably yes, N = no or probably no, NI = no information.
 
 | No. | What it asks | Asked when |
 |---|---|---|
-| 1.1 | Was a random element used to generate the allocation sequence? | always |
-| 1.2 | Was the sequence hidden until participants were assigned? | always |
-| 1.3 | Do baseline differences point to a problem with randomisation? | always |
-| 2.1 | Did participants know their group during the trial? | always |
-| 2.2 | Did carers and those delivering the interventions know it? | always |
-| 2.3 | Were there departures from the intended intervention caused by the trial context? | 2.1 or 2.2 Y or NI |
-| 2.4 | Were those departures likely to have affected the outcome? | 2.3 Y |
-| 2.5 | Were they balanced between groups? | 2.4 Y or NI |
-| 2.6 | Was the analysis suited to the effect of assignment? | always |
-| 2.7 | Could analysing people outside their randomised group have mattered substantially? | 2.6 N or NI |
-| 3.1 | Outcome data for all or nearly all randomised? | always |
-| 3.2 | Evidence that missing data did not bias the result? (no "no information") | 3.1 N or NI |
-| 3.3 | Could missingness depend on the true value? | 3.2 N |
-| 3.4 | Is it likely that it did? | 3.3 Y or NI |
-| 4.1 | Was the measurement method inappropriate? | always |
-| 4.2 | Could measurement or ascertainment differ between groups? | always |
-| 4.3 | Did outcome assessors know the intervention? | 4.1 and 4.2 both N or NI |
-| 4.4 | Could that knowledge have influenced the assessment? | 4.3 Y or NI |
-| 4.5 | Is it likely that it did? | 4.4 Y or NI |
-| 5.1 | Analysed as planned before unblinded data were available? | always |
-| 5.2 | Result likely picked from several outcome measurements? | always |
-| 5.3 | Result likely picked from several analyses? | always |
+| 1.1 | Did chance play a part in producing the allocation list? | always |
+| 1.2 | Could recruiters not foresee the next allocation before a person was entered? | always |
+| 1.3 | Do differences between the groups at the start cast doubt on the randomising? | always |
+| 2.1 | Could people in the trial tell which treatment they had been given? | always |
+| 2.2 | Could the staff treating them tell who had which treatment? | always |
+| 2.3 | Did being in a trial lead to treatment that the protocol did not intend? | 2.1 or 2.2 Y or NI |
+| 2.4 | Would such departures probably change the outcome? | 2.3 Y |
+| 2.5 | Did the groups have such departures to a similar degree? | 2.4 Y or NI |
+| 2.6 | Does the analysis answer what assigning the treatment does? | always |
+| 2.7 | Might miscounting or omitting randomised people shift the result much? | 2.6 N or NI |
+| 3.1 | Is the outcome known for everyone randomised, or very nearly? | always |
+| 3.2 | Has it been shown that the gaps in outcome data did not distort the result? (no "no information") | 3.1 N or NI |
+| 3.3 | Might whether a value is missing be linked to what that value would have been? | 3.2 N |
+| 3.4 | Is such a link probable here, not only possible? | 3.3 Y or NI |
+| 4.1 | Was the outcome measured by an unsuitable method? | always |
+| 4.2 | Might the groups have been measured or checked for the outcome differently? | always |
+| 4.3 | Were those who assessed the outcome aware of the treatment given? | 4.1 and 4.2 both N or NI |
+| 4.4 | Is this an outcome that such awareness could sway? | 4.3 Y or NI |
+| 4.5 | Did awareness probably sway what was recorded? | 4.4 Y or NI |
+| 5.1 | Does the analysis follow a plan settled before anyone saw results by group? | always |
+| 5.2 | Does this look chosen, because of what it showed, among different ways of measuring? | always |
+| 5.3 | Does this look chosen, because of what it showed, among different ways of analysing? | always |
 
 ## Suggested domain judgements
 

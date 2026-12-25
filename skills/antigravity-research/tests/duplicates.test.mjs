@@ -90,19 +90,36 @@ test('which record is kept, and decisions do not stop a merge: they open the rec
   certain({ pmid: '1', agreed: { 1: { verdict: 'include' } } }, { pmid: '1', agreed: { 1: { verdict: 'exclude' } } });
 });
 
-test('10,000 records under 10 seconds, also with one title repeated', () => {
+const FACTOR = 40;
+// This machine's speed swings tenfold, so a time limit is a multiple of a fixed loop timed right before and after the work.
+function calibrate() {
+  const began = performance.now();
+  const seen = new Map();
+  for (let i = 0; i < 400_000; i++) {
+    const key = `study number ${i % 5000} of dapagliflozin`.toUpperCase().split(' ').join('-');
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return performance.now() - began;
+}
+function quick(factor, work) {
+  const before = calibrate();
+  const began = performance.now();
+  const result = work();
+  const took = performance.now() - began;
+  const unit = Math.max(before, calibrate());
+  assert.ok(took < factor * unit, `took ${Math.round(took)} ms, limit ${factor} x calibration ${Math.round(unit)} ms`);
+  return result;
+}
+
+test('10,000 records in linear time, also with one title repeated', () => {
   const many = Array.from({ length: 10_000 }, (_, i) => rec(`R${i}`, i < 3000 ? { title: 'Abstracts of the annual meeting', authors: '' }
     : i < 4000 ? { title: 'Editorial' } : { title: `Study number ${i >> 1} of dapagliflozin` }));
-  const began = Date.now();
-  const f = findDuplicates(many);
-  assert.ok(Date.now() - began < 10_000);
+  const f = quick(FACTOR, () => findDuplicates(many));
   assert.equal(f.certain.length, 3000);
   // Written into the review too, as 5,000 pairs and as one paper.
   for (const [title, merges] of [[(i) => `Study number ${i >> 1} of dapagliflozin`, 5000], [() => TITLE, 9999]]) {
     const records = Object.fromEntries(many.map((r, i) => [r.id, rec(r.id, { title: title(i) })]));
-    const start = Date.now();
-    assert.equal(dedupe({ records }, {}).certain.length, merges);
-    assert.ok(Date.now() - start < 10_000);
+    assert.equal(quick(FACTOR, () => dedupe({ records }, {}).certain.length), merges);
   }
 });
 
@@ -238,12 +255,10 @@ test('an answer about many records covers every pair inside', () => {
   assert.equal(more.large.length, 1);
 });
 
-test('10,000 abstracts and papers of one author under 10 seconds', () => {
+test('10,000 abstracts and papers of one author in linear time', () => {
   for (const title of [(i) => `Study number ${i} of dapagliflozin`, (i) => `w${i} x${i} y${i} z${i}`]) {
     const many = Array.from({ length: 10_000 }, (_, i) => rec(`R${i}`, { title: title(i), pubTypes: i % 2 ? ['Conference abstract'] : [] }));
-    const began = Date.now();
-    findDuplicates(many);
-    assert.ok(Date.now() - began < 10_000);
+    quick(FACTOR, () => findDuplicates(many));
   }
 });
 
