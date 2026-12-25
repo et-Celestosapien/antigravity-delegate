@@ -11,6 +11,7 @@ import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { findDuplicates, goesOn, keepOwn, repool } from './duplicates.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
+import { openJudgements } from './judgements.mjs';
 import { buildTables, checkSummary, claims, included, live, uncited } from './tables.mjs';
 import { paperText, quoteFault } from './text.mjs';
 import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
@@ -513,7 +514,7 @@ function report(lines, failed, what, unit = 'paper(s)') {
 const nameOf = (job) => job.record?.id ?? job.records.map((r) => r.id).join(', ');
 
 // Up to three workers over the queue, each job one paper or one batch of records; nothing new starts when the Gemini quota is low.
-async function lanes(queue, command, failed, work) {
+export async function lanes(queue, command, failed, work) {
   let stopped = null;
   const model = queue.length ? await workerModel() : null;
   const lane = async (number) => {
@@ -746,6 +747,10 @@ function finish(topic) {
       also = notes(topic, review, citing(topic), summaryText);
     }
   } catch (error) { problems = [`finish could not check, run it again: ${oneLine(error)}`]; }
+  try {
+    const review = load(topic);
+    if (review.systematic) also.push(...openJudgements(review).map((line) => `open: ${line}`));
+  } catch (error) { also.push(`open judgements could not be listed: ${oneLine(error)}`); }
   const quota = quotaTable(quotaBefore, readQuota());
   if (problems.length) {
     console.error(`research: summary.md has ${problems.length} problem(s)`);

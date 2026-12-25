@@ -70,7 +70,7 @@ export async function ask(job, again = false) {
   }
 }
 
-const RULES = `- Use no shell or terminal commands: one refused command ends this run. Use only your file reading and web search tools as told below.`;
+export const RULES = `- Use no shell or terminal commands: one refused command ends this run. Use only your file reading and web search tools as told below.`;
 
 export const searchWeb = ({ question, titles, model }) => ask({
   model, schema: SEARCH, files: { 'known.txt': titles.join('\n') },

@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { dedupe } from './duplicates.mjs';
-import { add, load, stillOpen, today, update } from './research.mjs';
+import * as judgements from './judgements.mjs';
+import { add, lanes, load, stillOpen, today, update } from './research.mjs';
 import { GEMINI, agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows, withdraw } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 
@@ -21,7 +22,13 @@ systematic sheet <topic> --pass 1|2 --reviewer <initials> [--with-ai] [--new] [-
                                                      --with-ai adds both AI views, once both are there; --semicolon: for Excel with a decimal comma
 systematic withdraw <topic> --pass 1|2 --reviewer <initials> [--yes]   removes that person's answers of a pass; without --yes only says what would go
 systematic collect <topic> --pass 1|2 --reviewer <initials> --file <csv>   reads their decisions
-systematic agree <topic> --pass 1|2 [--file <csv>] [--semicolon]   settles equal answers, writes the disagreements; --file reads them decided`;
+systematic agree <topic> --pass 1|2 [--file <csv>] [--semicolon]   settles equal answers, writes the disagreements; --file reads them decided
+Risk of bias and certainty, per outcome. Drafts are the AI's; only what a person confirms counts:
+systematic bias <topic> --tool rob2|robins-i --outcome "<outcome>" [--reviewer <initials>] [--confounders "a; b"] [--semicolon]   rob2: randomised trials;
+                                                     robins-i: the others, with the confounders of the question or --confounders
+systematic grade <topic> --outcome "<outcome>" [--reviewer <initials>] [--semicolon]   once every trial's risk of bias is confirmed
+systematic confirm <topic> --file <csv> --reviewer <initials>   reads a filled bias or grade sheet
+systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]   removes that person's judgements`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -182,8 +189,118 @@ function agreeCommand(topic, o) {
   });
 }
 
+// Where the question names its outcomes, only those: a mistyped one would stay open for good.
+function outcomeOf(topic, o) {
+  if (!judgements.outcomeKey(o.outcome ?? '')) fail('--outcome "<outcome>" is required');
+  const named = judgements.namedOutcomes(load(topic));
+  if (named.length && !named.some((n) => judgements.outcomeKey(n) === judgements.outcomeKey(o.outcome))) fail(`"${o.outcome}" is not an outcome of the question: ${named.join('; ')}`);
+  return o.outcome.replace(/\s+/g, ' ').trim();
+}
+// The person's sheet of what is drafted, when a reviewer is named.
+function judgementFile(topic, kind, outcome, o) {
+  if (!o.reviewer) return { next: 'for a sheet to judge in, run this again with --reviewer <initials>' };
+  const reviewer = initials(o.reviewer);
+  const csv = judgements.judgementSheet(load(topic), kind, outcome, reviewer, o.semicolon);
+  if (!csv) return {};
+  const file = keep(topic, judgements.sheetFile(kind, outcome, reviewer), csv);
+  return { sheet: file, next: `${reviewer} fills in judgement ("accept" takes the computed one) and reason, saves as CSV; then: systematic confirm ${topic} --reviewer ${reviewer} --file ${file}` };
+}
+const failures = (failed) => {
+  if (!failed.length) return {};
+  process.exitCode = 1;
+  console.error(`systematic: ${failed.length} not drafted, ${failed[0]}`);
+  return { failed };
+};
+
+async function bias(topic, o) {
+  opened(topic);
+  const tool = Object.hasOwn(judgements.TOOLS, o.tool ?? '') ? o.tool : fail('--tool must be rob2 (randomised trials) or robins-i (others)');
+  const outcome = outcomeOf(topic, o);
+  if (o.reviewer) initials(o.reviewer);
+  if (o.confounders !== undefined) update(topic, (review) => { (review.judgements ??= {}).confounders = o.confounders.split(';').map((c) => c.trim()).filter(Boolean); });
+  const review = load(topic);
+  if (tool === 'robins-i' && !judgements.confounders(review).length) fail('ROBINS-I needs the confounding domains the review authors set: add "confounders" to the question, or give --confounders "a; b"');
+  const trials = judgements.biasState(review, outcome);
+  if (!trials.length) fail('no study is included yet: screen, fetch and agree pass 2 first');
+  const skipped = []; const failed = []; const queue = [];
+  for (const t of trials) {
+    if (!t.records.some((r) => judgements.textOf(review, r))) { skipped.push(`${t.label}: no text of any of its papers (research fetch)`); continue; }
+    const current = t.entry && JSON.stringify(t.entry.basis) === JSON.stringify(judgements.basisOf(review, t, t.entry.tool));
+    if (current && t.entry.tool === tool) continue;
+    if (current && !t.why) { skipped.push(`${t.label}: confirmed under ${t.entry.tool}`); continue; }
+    queue.push(t);
+  }
+  await lanes(queue, 'bias', failed, async (trial, model) => {
+    const done = await judgements.draftBias({ review, trial, tool, outcome, model });
+    if (done.skipped) { skipped.push(`${trial.label}: ${done.skipped}`); return; }
+    update(topic, (now) => {
+      const map = ((now.judgements ??= {}).bias ??= {});
+      const key = judgements.biasKey(outcome, trial);
+      map[key] = { ...done.entry, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
+    });
+  });
+  const state = judgements.biasState(load(topic), outcome);
+  return {
+    tool, outcome, trials: state.map((t) => ({ trial: t.label, papers: t.records.map((r) => r.id), state: t.why || `confirmed by ${t.by.join(' and ')}`, ...(t.entry?.flags.length ? { flags: t.entry.flags } : {}) })),
+    ...(skipped.length ? { skipped: skipped.sort() } : {}), ...failures(failed.sort()), ...judgementFile(topic, tool, outcome, o),
+  };
+}
+
+async function grade(topic, o) {
+  opened(topic);
+  const outcome = outcomeOf(topic, o);
+  if (o.reviewer) initials(o.reviewer);
+  const review = load(topic);
+  const found = judgements.bodies(review, outcome);
+  if (found.waiting.length) fail(`no certainty without a confirmed risk of bias for every trial of "${outcome}": ${found.waiting.map((t) => `${t.label}: ${t.why}`).join('; ')}`);
+  if (!found.bodies.length) fail(`no included study reports "${outcome}": nothing to grade`);
+  const failed = [];
+  const queue = found.bodies.filter((b) => {
+    const entry = review.judgements.grade?.[judgements.gradeKey(outcome, b.design)];
+    return !entry || judgements.gradeJudged(entry, b).why.startsWith('open again, the risk');
+  }).map((b) => ({ ...b, records: b.trials.flatMap((t) => t.records) }));
+  await lanes(queue, 'grade', failed, async (body, model) => {
+    const factors = await judgements.draftGrade({ review, design: body.design, outcome, trials: body.trials, model });
+    update(topic, (now) => {
+      const map = (now.judgements.grade ??= {});
+      const key = judgements.gradeKey(outcome, body.design);
+      map[key] = { outcome, design: body.design, basis: body.basis, factors, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
+    });
+  });
+  return {
+    outcome, bodies: gradeLines(load(topic), outcome),
+    note: 'randomised trials start high, other studies low (ROBINS-I guidance also allows a high start with two levels down; this script does not use it). No estimate is pooled here.',
+    ...failures(failed), ...judgementFile(topic, 'grade', outcome, o),
+  };
+}
+const gradeLines = (review, outcome) => judgements.bodies(review, outcome).bodies.map((b) => {
+  const done = judgements.gradeJudged(review.judgements?.grade?.[judgements.gradeKey(outcome, b.design)], b);
+  return { design: b.design, trials: b.trials.map((t) => t.label), ...(done.why ? { state: done.why } : { certainty: done.items.overall.judgement, confirmedBy: done.by }) };
+});
+
+function confirmCommand(topic, o) {
+  opened(topic);
+  const reviewer = initials(o.reviewer);
+  if (!o.file) fail('--file <csv> is required');
+  const rows = parseCsv(readFileSync(o.file));
+  const done = update(topic, (review) => judgements.confirm(review, reviewer, rows));
+  const review = load(topic);
+  const state = done.tool === 'grade' ? { bodies: gradeLines(review, done.outcome) }
+    : { trials: judgements.biasState(review, done.outcome).map((t) => ({ trial: t.label, ...(t.why ? { state: t.why } : { overall: t.items.overall.judgement, confirmedBy: t.by }) })) };
+  const open = judgements.openJudgements(review);
+  return { ...done, ...state, openJudgements: { count: open.length, first: open.slice(0, 20) } };
+}
+
 function withdrawCommand(topic, o) {
   opened(topic);
+  if (o.tool !== undefined) {
+    if (o.tool !== 'grade' && !Object.hasOwn(judgements.TOOLS, o.tool)) fail('--tool must be rob2, robins-i or grade');
+    const outcome = outcomeOf(topic, o);
+    const reviewer = initials(o.reviewer);
+    const run = (review) => judgements.withdrawJudgements(review, o.tool, outcome, reviewer);
+    const done = o.yes ? update(topic, run) : run(load(topic));
+    return { reviewer, tool: o.tool, outcome, [o.yes ? 'removed' : 'wouldRemove']: done.removed, ...(o.yes ? {} : { note: 'nothing changed: run again with --yes to remove' }) };
+  }
   const pass = passOf(o);
   const reviewer = initials(o.reviewer);
   const run = (review) => withdraw(review, pass, reviewer);
@@ -199,10 +316,10 @@ function withdrawCommand(topic, o) {
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const one = { type: 'string' }; const flag = { type: 'boolean' };
-    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag } });
+    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one } });
     const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
       suggest: () => suggest(topic, values), sheet: () => sheetCommand(topic, values), collect: () => collectCommand(topic, values), agree: () => agreeCommand(topic, values),
-      withdraw: () => withdrawCommand(topic, values) };
+      withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);
   } catch (error) {
     console.error(`systematic: ${error.message.replace(/\s*\n\s*/g, ' ')}`);

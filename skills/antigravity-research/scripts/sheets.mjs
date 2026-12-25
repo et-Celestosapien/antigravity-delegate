@@ -42,7 +42,7 @@ export function parseCsv(buffer) {
 }
 
 // The rows under the header as { row, <column>: text }. Columns go by name; blank rows are skipped.
-function table(rows, needed, problems) {
+export function table(rows, needed, problems) {
   const head = (rows[0] ?? []).map((h) => h.trim().toLowerCase());
   for (const name of needed) {
     const count = head.filter((h) => h === name).length;
@@ -58,7 +58,7 @@ function table(rows, needed, problems) {
 // toCsv puts an apostrophe before a formula; a text that already starts with apostrophes before one gets one more, so both come back.
 const FORMULA = /^'*([\t\r]|\s*(?:[=+@＝＋－＠]|-(?!\d+(?:\.\d+)?$)))/;
 const unescaped = (s) => (s.startsWith("'") && FORMULA.test(s.slice(1)) ? s.slice(1) : s);
-const sheet = (rows, semicolon) => toCsv(rows.map((r) => r.map((v) => (String(v ?? '').startsWith("'") && FORMULA.test(v) ? `'${v}` : v))), semicolon ? ';' : ',');
+export const sheet = (rows, semicolon) => toCsv(rows.map((r) => r.map((v) => (String(v ?? '').startsWith("'") && FORMULA.test(v) ? `'${v}` : v))), semicolon ? ';' : ',');
 
 export function initials(value) {
   const who = String(value ?? '').trim().toUpperCase();
