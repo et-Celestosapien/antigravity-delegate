@@ -14,7 +14,7 @@ import { buildTables, checkSummary, claims, included, uncited } from './tables.m
 import { paperText, quoteFault } from './text.mjs';
 import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
 
-const HELP = `research start <topic> --question <file.json> [--anywhere]   from the project folder; a temporary one needs --anywhere
+const HELP = `research start <topic> --question <file.json> [--anywhere] [--systematic]   from the project folder; a temporary one needs --anywhere
 research search <topic> --query <Europe PMC query> [--max 100]
 research cited <topic> --paper <id> --match <words>
 research list <topic> [--status candidate|included|excluded] [--page N]   one line per record, suggested in first
@@ -38,7 +38,7 @@ const PAGE = 25_000; // what a tool result shows inline, with room to spare
 const SEE_REST = 'search again with --max up to 500, or narrow the query';
 
 function fail(message) { throw new Error(message); }
-const today = () => new Date().toISOString().slice(0, 10);
+export const today = () => new Date().toISOString().slice(0, 10);
 const readJsonFile = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
 
 function folder(topic) {
@@ -82,7 +82,7 @@ function locked(topic, work) {
 }
 
 // Load, change and save; nothing is saved when `change` throws.
-const update = (topic, change) => locked(topic, () => {
+export const update = (topic, change) => locked(topic, () => {
   const review = load(topic);
   const result = change(review);
   save(review);
@@ -108,7 +108,7 @@ function start(topic, o) {
   const quota = readQuota();
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, '.gitignore'), 'papers/\n');
-  locked(topic, () => { taken(); save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} }); });
+  locked(topic, () => { taken(); save({ topic, question, ...(o.systematic ? { systematic: true } : {}), quotaBefore: quota, searches: [], unmatched: [], records: {} }); });
   const where = `review folder: ${resolve(dir)}`;
   if (!quota) return `quota unavailable\n\n${where}`;
   return ['| Antigravity quota left | Before | Resets |', '|---|---|---|',
@@ -116,13 +116,25 @@ function start(topic, o) {
       `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`)), '', where].join('\n');
 }
 
-// Fresh database details replace the old ones; what was decided about a paper stays.
-function add(review, records, foundBy) {
+// Several databases meet in one record: each adds what it has, and an empty value takes nothing away.
+function pooled(old, record, foundBy) {
+  const name = foundBy.startsWith('cited') ? 'citation searching' : foundBy === 'websearch' ? 'web search' : 'Europe PMC';
+  const { source = name, sources = [{ name, id: record.id }], ...rest } = record;
+  const supplied = old ? Object.fromEntries(Object.entries(rest).filter(([, v]) => ![null, '', false].includes(v) && v?.length !== 0)) : rest;
+  return {
+    ...supplied, source: old?.source ?? source, trialIds: [...new Set([...(old?.trialIds ?? []), ...record.trialIds])],
+    sources: [...new Map([...(old?.sources ?? []), ...sources].map((s) => [`${s.name}\n${s.id}`, s])).values()],
+  };
+}
+
+// Fresh database details replace the old ones; what was decided about a paper, and anything the database does not give, stays.
+export function add(review, records, foundBy) {
   let added = 0;
   for (const record of records) {
     const old = review.records[record.id];
     if (!old) added++;
-    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, ref: old.ref, suggestion: old.suggestion, decidedBy: old.decidedBy, titleNote: record.titleNote ?? old.titleNote } : record;
+    const fresh = review.systematic ? pooled(old, record, foundBy) : record;
+    const next = old ? { ...old, ...fresh, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables } : fresh;
     if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
     if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
     review.records[record.id] = next;
@@ -137,7 +149,7 @@ async function searchCommand(topic, o) {
   if (!Number.isInteger(max) || max < 1) fail('--max must be a positive whole number');
   const { hits, records } = await search(o.query, max);
   const added = update(topic, (review) => {
-    review.searches.push({ query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
+    review.searches.push({ ...(review.systematic ? { source: 'Europe PMC' } : {}), query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
     return add(review, records, `search: ${o.query}`);
   });
   return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken; ${SEE_REST}` } : {}) };
@@ -175,7 +187,12 @@ function typeOf({ pubTypes, title }) {
   return /(?<!non[- ]?)randomi[sz]ed/i.test(title) ? 'RCT' : '';
 }
 const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
-const linkOf = (r) => (r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`);
+// A registry entry and an imported record have no page at Europe PMC.
+function linkOf({ id, doi }) {
+  if (doi) return `https://doi.org/${doi}`;
+  if (id.startsWith('CT-')) return `https://clinicaltrials.gov/study/${id.slice(3)}`;
+  return id.startsWith('IMP-') ? '' : `https://europepmc.org/article/${id.replace('-', '/')}`;
+}
 const row = (parts) => parts.filter(Boolean).join(' | ');
 // One table cell out of a worker's words.
 const clip = (s, max) => {
@@ -308,7 +325,7 @@ function decide(review, topic, decisions, rest) {
   }
   if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
   const count = Object.values(review.records).filter((r) => r.status === 'included').length;
-  if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
+  if (!review.systematic && count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
   let bySuggestion = 0;
   if (rest) {
     for (const r of Object.values(review.records)) {
@@ -703,7 +720,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   try {
     const { positionals: [command, topic], values } = parseArgs({
       allowPositionals: true,
-      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, anywhere: { type: 'boolean' } },
+      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, anywhere: { type: 'boolean' }, systematic: { type: 'boolean' } },
     });
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),

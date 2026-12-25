@@ -1,0 +1,92 @@
+[
+ {
+  "protocolSection": {
+   "identificationModule": {
+    "nctId": "NCT02928406",
+    "briefTitle": "A Study of Atezolizumab in Locally Advanced or Metastatic Urothelial or Non-Urothelial Carcinoma of the Urinary Tract",
+    "officialTitle": "An Open Label, Single Arm, Multicenter, Safety Study of Atezolizumab in Locally Advanced or Metastatic Urothelial or Non-Urothelial Carcinoma of the Urinary Tract"
+   },
+   "statusModule": {
+    "overallStatus": "COMPLETED",
+    "startDateStruct": {
+     "date": "2016-11-30",
+     "type": "ACTUAL"
+    }
+   },
+   "descriptionModule": {
+    "briefSummary": "This Phase IIIb, multicenter study will assess the safety of atezolizumab as second- to fourth-line treatment for participants with locally advanced or metastatic urothelial or non-urothelial cancer o"
+   },
+   "designModule": {
+    "studyType": "INTERVENTIONAL",
+    "designInfo": {
+     "allocation": "NA"
+    },
+    "enrollmentInfo": {
+     "count": 1004
+    }
+   },
+   "referencesModule": {
+    "references": [
+     {
+      "pmid": "36627145",
+      "type": "DERIVED"
+     },
+     {
+      "pmid": "33984672",
+      "type": "DERIVED"
+     },
+     {
+      "pmid": "33835866",
+      "type": "DERIVED"
+     }
+    ]
+   }
+  },
+  "hasResults": true
+ },
+ {
+  "protocolSection": {
+   "identificationModule": {
+    "nctId": "NCT03521934",
+    "briefTitle": "Effect of Sotagliflozin on Cardiovascular Events in Participants With Type 2 Diabetes Post Worsening Heart Failure (SOLOIST-WHF Trial)",
+    "officialTitle": "A Randomized, Double-blind, Placebo-controlled, Parallel-group, Multicenter Study to Evaluate the Effects of Sotagliflozin on Clinical Outcomes in Hemodynamically Stable Patients With Type 2 Diabetes POST Worsening Heart Failure"
+   },
+   "statusModule": {
+    "overallStatus": "TERMINATED",
+    "startDateStruct": {
+     "date": "2018-06-15",
+     "type": "ACTUAL"
+    }
+   },
+   "descriptionModule": {
+    "briefSummary": "Primary Objective:\n\nTo compare the effect of sotagliflozin to placebo on the total occurrences of cardiovascular (CV) death, hospitalization for heart failure (HHF), and urgent visit for heart failure"
+   },
+   "designModule": {
+    "studyType": "INTERVENTIONAL",
+    "designInfo": {
+     "allocation": "RANDOMIZED"
+    },
+    "enrollmentInfo": {
+     "count": 1222
+    }
+   },
+   "referencesModule": {
+    "references": [
+     {
+      "pmid": "39260929",
+      "type": "DERIVED"
+     },
+     {
+      "pmid": "38878007",
+      "type": "DERIVED"
+     },
+     {
+      "pmid": "38771012",
+      "type": "DERIVED"
+     }
+    ]
+   }
+  },
+  "hasResults": true
+ }
+]

@@ -34,13 +34,15 @@ function toRecord(r) {
     authors: r.authorString ?? '', journal: r.journalInfo?.journal?.title ?? '', year: r.pubYear ?? '', abstract, pubTypes,
     // Full text exists only when both flags are set.
     openAccess: r.isOpenAccess === 'Y' && r.inEPMC === 'Y' && /^PMC\d+$/.test(r.pmcid),
-    // Some retractions show only in the title, as "RETRACTED:" or "[Withdrawn]".
-    retracted: pubTypes.includes('Retracted Publication') || /^[^\p{L}\p{N}]*(?:retracted|withdrawn)(?:\s+(?:article|paper))?\s*(?::|\p{Pe})/iu.test(title), preprint: r.source === 'PPR',
+    retracted: pubTypes.includes('Retracted Publication') || retractedTitle(title), preprint: r.source === 'PPR',
     trialIds: [...new Set(`${title} ${abstract}`.match(/\b(?:NCT|ISRCTN)\d{8}\b/g))],
     imageTables: 0,
     foundBy: [], status: 'candidate', reason: '', group: '', text: null,
   };
 }
+
+// Some retractions show only in the title, as "RETRACTED:" or "[Withdrawn]".
+export const retractedTitle = (title) => /^[^\p{L}\p{N}]*(?:retracted|withdrawn)(?:\s+(?:article|paper))?\s*(?::|\p{Pe})/iu.test(title);
 
 // A reply that is not a result list must not read as "nothing found".
 async function getList(path) {
