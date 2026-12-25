@@ -265,6 +265,9 @@ test('screen: where the readers disagree, a trial needs a reason of its own', as
   assert.equal(ok.code, 0, ok.err);
   // A later paper may not take a disputed trial's reason either.
   assert.match((await s.screen([no('MED-3', 'no surgery')])).err, /1 randomised trial\(s\).*MED-1 /);
+  s.suggest({ 'MED-4': { verdict: 'include', report: 'secondary' }, 'MED-5': { verdict: 'unsure', report: 'protocol' } });
+  const shared = await s.screen([no('MED-4', 'main report included'), no('MED-5', 'main report included')]);
+  assert.equal(shared.code, 0, shared.err); // only the main report of a trial is protected
 });
 
 test('screen --rest: excludes what Gemini suggests out, names what still needs a decision', async (t) => {
@@ -278,6 +281,7 @@ test('screen --rest: excludes what Gemini suggests out, names what still needs a
   assert.deepEqual([records['MED-4'].decidedBy, records['MED-0'].status, records['MED-5'].status], ['claude', 'candidate', 'candidate']);
   assert.deepEqual(r.json.open.toDecide, ['MED-0', 'MED-1', 'MED-5']);
   assert.deepEqual(r.json.open.trialsNotCovered, ['TOPGEAR: MED-1', 'PRESERVE: MED-2']);
+  assert.deepEqual(r.json.totals, { records: Object.keys(records).length, included: 2, excluded: Object.values(records).filter((x) => x.status === 'excluded').length });
   assert.equal(r.json.excludedBySuggestion, 12 - 5 + 6); // the other made-up trials and the six found ones
   await s.run(['search', 'a', '--query', 'all']);
   assert.equal(s.state().records[BARE].suggestion.verdict, 'exclude');

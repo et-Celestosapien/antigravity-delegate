@@ -263,8 +263,8 @@ function disputes(review, topic) {
   const trials = excluded.filter((r) => r.decidedBy !== 'suggestion' && typeOf(r) === 'RCT');
   const tally = {};
   for (const r of excluded) { const rule = ruleOf(r, r.reason); tally[rule] = (tally[rule] ?? 0) + 1; }
-  // No suggestion counts as a disagreement: the worker may never give one.
-  const split = trials.filter((r) => r.suggestion?.verdict !== 'exclude' && tally[ruleOf(r, r.reason)] > 1);
+  // No suggestion counts as a disagreement: the worker may never give one. Secondary reports may share a reason; notCovered names their trial if no paper stands for it.
+  const split = trials.filter((r) => r.suggestion?.verdict !== 'exclude' && !['secondary', 'protocol', 'review'].includes(r.suggestion?.report) && tally[ruleOf(r, r.reason)] > 1);
   const why = ({ suggestion: s }) => (s ? `Gemini: ${s.verdict}: ${clip(s.reason, 80)}` : `no suggestion: run suggest ${topic}`);
   return split.length ? [`${split.length} randomised trial(s) Gemini has not excluded share their reason with another excluded paper: ${split.slice(0, 10).map((r) => `${r.id} ${short(r.title)} (${why(r)})`).join('; ')}${split.length > 10 ? '; ...' : ''}. Read the abstract (list ${topic} --paper <id>), then include it or give it a reason of its own that names the rule it breaks`] : [];
 }
@@ -322,7 +322,7 @@ function decide(review, topic, decisions, rest) {
   const toDecide = Object.values(review.records).filter((r) => r.status === 'candidate').map((r) => r.id);
   const trials = notCovered(review);
   return {
-    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), included: count,
+    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), totals: { records: Object.keys(review.records).length, included: count, excluded: Object.values(review.records).filter((r) => r.status === 'excluded').length },
     open: { ...stillOpen(review), ...(rest && toDecide.length ? { toDecide } : {}), ...(trials.length ? { trialsNotCovered: trials } : {}) },
   };
 }

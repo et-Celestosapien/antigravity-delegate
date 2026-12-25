@@ -64,16 +64,16 @@ Look at each flag:
 - `image tables: N` (appears after `fetch`): those tables are not in the text. A result that may be in them is missing, not absent from the study.
 - Same trial: give all its reports one `group` (registration number or trial name), so patients are not counted twice. `same trial` only sees registration numbers printed in a title or abstract, so also match by trial name and authors. Prefer the main report; keep later follow-up in the same group.
 
-At most 30 included; a reason names the rule broken. Write decisions only for the `in` and `?` papers and for the `out` papers you overrule, then let `--rest` exclude the other `out` papers with Gemini's reasons:
+At most 30 included; a reason names the rule broken. When more than 30 qualify, keep each trial's main report and the reports on the outcomes asked about, write "over the limit of 30: " and what the paper covers as the reason for the rest, and give their number under Limits. Write decisions only for the `in` and `?` papers and for the `out` papers you overrule, then let `--rest` exclude the other `out` papers with Gemini's reasons:
 ```
 research screen <topic> --decisions <decisions.json> --rest
 [{ "id": "MED-1", "include": true, "reason": "randomised comparison", "group": "ESOPEC" },
  { "id": "MED-2", "include": false, "reason": "single arm" }]
 ```
-A randomised trial that Gemini did not suggest out needs a reason no other excluded paper has: say what rules out that trial. Deal with what the reply lists as `open`: `toDecide`, and `trialsNotCovered` (relevant trials with no included paper: search for the main report, or tell the user why there is none).
+The main report of a randomised trial that Gemini did not suggest out needs a reason no other excluded paper has: say what rules out that trial. Secondary reports, protocols and reviews may share one, such as "secondary analysis, main report included"; never reword a reason only to make it different. Deal with what the reply lists as `open`: `toDecide`, and `trialsNotCovered` (relevant trials with no included paper: search for the main report, or tell the user why there is none).
 
 ## 4. Approval (once)
-Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were excluded and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
+Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were found and excluded (`totals` in the last `screen` reply; do not count yourself) and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
 
 ## 5. Fetch
 ```
