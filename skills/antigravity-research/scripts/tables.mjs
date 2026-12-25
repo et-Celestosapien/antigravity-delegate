@@ -1,7 +1,9 @@
 // The files a person reads (CSV tables, references, search log) and the check of the written summary.
 import { amounts, numbers } from './text.mjs';
 
-export const included = (review) => Object.values(review.records).filter((r) => r.status === 'included' && !r.retracted);
+// A duplicate stays in review.json and counts nowhere else.
+export const live = (review) => Object.values(review.records).filter((r) => !r.duplicateOf);
+export const included = (review) => live(review).filter((r) => r.status === 'included' && !r.retracted);
 // Every fact of a form, wherever it sits.
 const facts = (v) => (v && typeof v === 'object' ? ('quote' in v ? [v] : Object.values(v).flatMap(facts)) : []);
 const isExcluded = (r) => r.status === 'excluded' || r.retracted;
@@ -52,7 +54,7 @@ function evidence(papers) {
 
 function excluded(review) {
   return toCsv([['id', 'title', 'year', 'doi', 'pmid', 'reason', 'decided by'],
-    ...Object.values(review.records).filter(isExcluded).map((r) => [r.id, r.title, r.year, r.doi, r.pmid, r.retracted && !/retract/i.test(r.reason) ? ['retracted', r.reason].filter(Boolean).join('; ') : r.reason, r.decidedBy]),
+    ...live(review).filter(isExcluded).map((r) => [r.id, r.title, r.year, r.doi, r.pmid, r.retracted && !/retract/i.test(r.reason) ? ['retracted', r.reason].filter(Boolean).join('; ') : r.reason, r.decidedBy]),
     ...review.unmatched.map((u) => ['', u.title, '', u.doi, u.pmid, u.reason, ''])]);
 }
 
@@ -98,11 +100,12 @@ function searchLog(review) {
     const source = s.source ?? (s.query.startsWith('websearch: ') ? 'web search' : s.query.startsWith('references and citations of ') ? 'reference lists' : 'Europe PMC');
     return `| ${md(source)} | ${md(s.query.replace(/^websearch: /, ''))} | ${s.date} | ${s.hits} | ${s.taken} |`;
   });
-  const records = Object.values(review.records);
+  const records = live(review);
+  const found = Object.keys(review.records).length;
   return ['# Search log', '', '| Source | Query | Date | Hits | Taken |', '|---|---|---|---|---|', ...rows, '',
     '## Unmatched papers (not cited)', '',
     ...(review.unmatched.length ? review.unmatched.map((u) => `- ${md(u.title)} ${md(u.doi)} ${md(u.pmid)}: ${md(u.reason)}`) : ['None.']), '',
-    '## Counts', '', `- Found: ${records.length}`, `- Excluded: ${records.filter(isExcluded).length}`, `- Included: ${included(review).length}`, ''].join('\n');
+    '## Counts', '', `- Found: ${found}`, ...(found > records.length ? [`- Duplicates removed: ${found - records.length}`] : []), `- Excluded: ${records.filter(isExcluded).length}`, `- Included: ${included(review).length}`, ''].join('\n');
 }
 
 export const buildTables = (review, papers) => ({
@@ -240,9 +243,9 @@ export function checkSummary(summary, review, papers) {
     const names = new Set(`${p.record.title} ${p.record.group}`.toLowerCase().match(/\p{L}+/gu));
     return [p.record.ref, { usable: good.length > 0, text: flat(p.text), names, numbers: [...good.flatMap((f) => [...amounts(f.value), ...amounts(f.quote)]), ...amounts(p.record.year)] }];
   }));
-  const records = Object.values(review.records);
+  const records = live(review);
   const asked = amounts(JSON.stringify(review.question));
-  const counts = [review.searches.length, records.length, records.filter(isExcluded).length, sources.size].map(String);
+  const counts = [review.searches.length, Object.keys(review.records).length, records.length, records.filter(isExcluded).length, sources.size].map(String);
 
   // The numbers a text states; names and labels such as "grade 3" are not among them.
   const stated = (text, behind) => amounts(text.replace(MARK, ' ; ').replace(NAME, ' ; ').replace(LABELLED, (all, word, n) =>

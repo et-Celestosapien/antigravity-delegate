@@ -9,8 +9,9 @@ import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
+import { findDuplicates, keepOwn, repool } from './duplicates.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
-import { buildTables, checkSummary, claims, included, uncited } from './tables.mjs';
+import { buildTables, checkSummary, claims, included, live, uncited } from './tables.mjs';
 import { paperText, quoteFault } from './text.mjs';
 import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
 
@@ -135,6 +136,7 @@ function pooled(old, record, foundBy) {
 // Fresh database details replace the old ones; what was decided about a paper, and anything the database does not give, stays.
 export function add(review, records, foundBy) {
   let added = 0;
+  const pooledAgain = new Set();
   for (const record of records) {
     const old = review.records[record.id];
     if (!old) added++;
@@ -143,7 +145,10 @@ export function add(review, records, foundBy) {
     if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
     if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
     review.records[record.id] = next;
+    if (old?.own) next.own = keepOwn(old, pooled({ ...old, ...old.own }, record, foundBy), foundBy);
+    if (next.duplicateOf || next.own) pooledAgain.add(next.duplicateOf ?? next.id);
   }
+  for (const id of pooledAgain) repool(review, id);
   return added;
 }
 
@@ -212,11 +217,11 @@ function list(topic, o) {
   const review = load(topic);
   if (o.paper !== undefined) {
     const r = known(review, o.paper);
-    return [row([r.id, r.year, typeOf(r), flags(r), r.group, r.status]), r.title, r.authors, r.journal,
+    return [row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, r.duplicateOf && `duplicate of ${r.duplicateOf}`]), r.title, r.authors, r.journal,
       r.pubTypes.join(', '), r.trialIds.join(', '), r.suggestion && `suggestion: ${r.suggestion.verdict}: ${r.suggestion.reason} (${[r.suggestion.trial, r.suggestion.report].filter(Boolean).join(', ')})`, r.reason && `reason: ${r.reason}`, linkOf(r), '', r.abstract || 'no abstract'].filter((x) => x !== false && x !== undefined).join('\n');
   }
   if (o.status !== undefined && !STATUSES.includes(o.status)) fail(`--status must be ${STATUSES.join(', ')}`);
-  const records = Object.values(review.records);
+  const records = live(review);
   const trials = {};
   for (const r of records) for (const t of r.trialIds) (trials[t] ??= []).push(r.id);
   const rank = (r) => ({ RCT: 0, META: 1 })[typeOf(r)] ?? 2;
@@ -257,15 +262,24 @@ function ownWords(reason, title) {
   return left;
 }
 
+// Duplicate pairs nobody has settled; only a systematic review has them.
+function unsettled(review) {
+  if (!review.systematic) return null;
+  const { certain, uncertain } = findDuplicates(Object.values(review.records), review);
+  return certain.length || uncertain.length ? { uncertain: uncertain.length, notYetMerged: certain.length, run: `systematic dedupe ${review.topic}` } : null;
+}
+
 // What a review still lacks, so that nothing cut off or only named is forgotten.
 function stillOpen(review) {
-  const records = Object.values(review.records);
+  const records = live(review);
   const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [`${s.source}\n${s.query}`, s])); // a later full run of the same source clears it
   const cutOff = [...last.values()].filter((s) => s.cut).map(({ query, hits, taken }) => ({ query, hits, taken }));
   const text = records.map((r) => `${r.title}\n${r.abstract}`).join('\n').toLowerCase();
   const unseen = [...new Set(review.searches.flatMap((s) => s.also_seen ?? []))].filter((name) => !text.includes(name.toLowerCase()));
+  const duplicates = unsettled(review);
   return {
     undecided: records.filter((r) => r.status === 'candidate').length,
+    ...(duplicates ? { duplicates } : {}),
     ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_REST } : {}),
     ...(unseen.length ? { alsoSeenNotFound: unseen } : {}),
   };
@@ -281,7 +295,7 @@ function ruleOf(record, reason) {
 
 // A randomised trial leaves only when both readers say so, or for a reason that is its own.
 function disputes(review, topic) {
-  const excluded = Object.values(review.records).filter((r) => r.status === 'excluded' && !r.retracted);
+  const excluded = live(review).filter((r) => r.status === 'excluded' && !r.retracted);
   const trials = excluded.filter((r) => r.decidedBy !== 'suggestion' && typeOf(r) === 'RCT');
   const tally = {};
   for (const r of excluded) { const rule = ruleOf(r, r.reason); tally[rule] = (tally[rule] ?? 0) + 1; }
@@ -293,7 +307,7 @@ function disputes(review, topic) {
 
 // Trials Gemini saw as relevant that no included paper stands for, by group, registration number or title.
 function notCovered(review) {
-  const records = Object.values(review.records);
+  const records = live(review);
   const spaced = (s) => ` ${words(s).join(' ')} `;
   const plain = (s) => words(s).join('');
   const included = records.filter((r) => r.status === 'included');
@@ -323,17 +337,18 @@ function decide(review, topic, decisions, rest) {
   for (const { id, include, reason, group } of decisions) {
     const record = Object.hasOwn(review.records, id) ? review.records[id] : null;
     if (!record) problems.push(`unknown paper ${id}`);
+    else if (record.duplicateOf) problems.push(`${id} is a duplicate of ${record.duplicateOf}: decide that one`);
     else if (typeof include !== 'boolean') problems.push(`${id}: include must be true or false`);
     else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
     else if (!include && (!ownWords(reason, record.title).length || VAGUE.test(reason))) vague.push(id);
     else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group, decidedBy: 'claude' });
   }
   if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
-  const count = Object.values(review.records).filter((r) => r.status === 'included').length;
+  const count = live(review).filter((r) => r.status === 'included').length;
   if (!review.systematic && count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
   let bySuggestion = 0;
   if (rest) {
-    for (const r of Object.values(review.records)) {
+    for (const r of live(review)) {
       if (r.status !== 'candidate' || r.suggestion?.verdict !== 'exclude') continue;
       Object.assign(r, { status: 'excluded', reason: r.suggestion.reason, decidedBy: 'suggestion' });
       bySuggestion++;
@@ -341,10 +356,10 @@ function decide(review, topic, decisions, rest) {
   }
   problems.push(...disputes(review, topic));
   if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
-  const toDecide = Object.values(review.records).filter((r) => r.status === 'candidate').map((r) => r.id);
+  const toDecide = live(review).filter((r) => r.status === 'candidate').map((r) => r.id);
   const trials = notCovered(review);
   return {
-    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), totals: { records: Object.keys(review.records).length, included: count, excluded: Object.values(review.records).filter((r) => r.status === 'excluded').length },
+    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), totals: { records: live(review).length, included: count, excluded: live(review).filter((r) => r.status === 'excluded').length },
     open: { ...stillOpen(review), ...(rest && toDecide.length ? { toDecide } : {}), ...(trials.length ? { trialsNotCovered: trials } : {}) },
   };
 }
@@ -360,7 +375,7 @@ function article(xml) {
 
 async function fetchPapers(topic, o) {
   const review = load(topic);
-  const undecided = Object.values(review.records).filter((r) => r.status === 'candidate').length;
+  const undecided = live(review).filter((r) => r.status === 'candidate').length;
   if (undecided) fail(`${undecided} record(s) have no decision: screen every record first (list ${topic} --status candidate)`);
   const dir = join(folder(topic), 'papers');
   const file = (r) => join(dir, `${r.id}.txt`);
@@ -369,6 +384,7 @@ async function fetchPapers(topic, o) {
   if (o.paper !== undefined || o.file !== undefined) {
     if (!o.paper || !o.file) fail('--paper and --file go together');
     const record = known(review, o.paper);
+    if (record.duplicateOf) fail(`${record.id} is a duplicate of ${record.duplicateOf}`);
     if (record.status !== 'included') fail(`${record.id} is not included: screen it first`);
     const type = extname(o.file).toLowerCase();
     if (type !== '.pdf' && type !== '.txt') fail('--file must be a .pdf or .txt');
@@ -393,7 +409,7 @@ async function fetchPapers(topic, o) {
     done[r.text].push(r.text === 'abstract' || r.text === 'none' ? { id: r.id, link } : r.id);
     if (r.imageTables) done.missingTables.push({ id: r.id, link, imageTables: r.imageTables });
   };
-  for (const r of Object.values(review.records).filter((x) => x.status === 'included')) {
+  for (const r of live(review).filter((x) => x.status === 'included')) {
     const link = linkOf(r);
     if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { report(r, link); continue; }
     if (r.text === 'pdf') { done.failed.push({ id: r.id, error: 'supplied file is missing, give it again' }); continue; }
@@ -461,7 +477,7 @@ async function websearch(topic) {
 
 const paperFile = (topic, id) => join(folder(topic), 'papers', `${id}.txt`);
 const formFile = (topic, id) => join(folder(topic), 'extract', `${id}.json`);
-const readable = (review) => Object.values(review.records).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
+const readable = (review) => live(review).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
 function paperOf(topic, id) {
   if (!existsSync(paperFile(topic, id))) fail('the paper text is missing: run fetch again');
   return readFileSync(paperFile(topic, id), 'utf8');
@@ -511,7 +527,7 @@ const BATCH = 25;
 
 async function suggest(topic) {
   const before = load(topic);
-  const todo = Object.values(before.records).filter((r) => !r.suggestion);
+  const todo = live(before).filter((r) => !r.suggestion);
   const queue = Array.from({ length: Math.ceil(todo.length / BATCH) }, (_, i) => ({ records: todo.slice(i * BATCH, (i + 1) * BATCH) }));
   const notes = []; const failed = [];
   await lanes(queue, 'suggest', failed, async ({ records }, model) => {
@@ -523,7 +539,7 @@ async function suggest(topic) {
     if (left.length) failed.push(`${left.join(', ')}: left out by the worker, run suggest again`);
     if (invented.length) notes.push(`ignored ids that were not asked for: ${invented.join(', ')}`);
   });
-  const all = Object.values(load(topic).records);
+  const all = live(load(topic));
   const given = all.filter((r) => r.suggestion);
   const tally = SUGGESTED.map((v) => `${given.filter((r) => r.suggestion.verdict === v).length} ${v}`).join(', ');
   return report([...notes, `${given.length} of ${all.length} records have a suggestion: ${tally}`], failed.sort(), 'not suggested', 'group(s) of records');
@@ -692,7 +708,9 @@ function notes(topic, review, byRef, summaryText) {
     } catch { stale.push(r); }
   }
   const never = included(review).filter((r) => !byRef.has(r.ref));
+  const duplicates = unsettled(review);
   return [...open.sort((a, b) => a.line - b.line).map((f) => f.text),
+    ...(duplicates ? [`duplicates not settled: ${duplicates.uncertain + duplicates.notYetMerged} pair(s): run ${duplicates.run}`] : []),
     ...uncited(summaryText).map((s) => `not cited, so not audited: line ${s.line}: "${s.text}"`),
     !byRef.size ? 'audit: nothing cited' : stale.length ? `audit: not run on the present sentences of ${stale.map((r) => `[${r.ref}]`).join(', ')}: run audit ${topic}` : 'audit: run on the present sentences',
     ...(never.length ? [`not cited in summary.md: ${never.map((r) => `[${r.ref}] ${r.id}`).join(', ')}`] : [])];

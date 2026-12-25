@@ -87,6 +87,7 @@ function ris({ tags: t }, name) {
   // A trial register's entry has no paper identifier and no journal but the register. A paper only names its registration.
   const nct = !pmid && !doi && /^$|^(?:https?:\/\/)?(?:www\.)?clinicaltrials\.gov/i.test(journal) && numbers.match(/\bNCT\d{8}\b/)?.[0];
   return {
+    pubTypes: /^(CONF|CPAPER|ABST)$/.test(one('TY')) || /conference|meeting abstract/i.test(one('M3')) ? ['Conference abstract'] : [],
     pmid, doi, nct: nct || null, title: one('TI', 'T1'), authors: [...(t.AU ?? []), ...(t.A1 ?? [])], journal, numbers,
     year: one('PY', 'Y1', 'DA').match(/\d{4}/)?.[0] ?? '', abstract: one('AB', 'N2'), name, sourceId: one('AN'),
   };

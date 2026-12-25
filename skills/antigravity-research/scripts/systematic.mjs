@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // What a systematic review needs beyond research.mjs, on the same folder and review.json.
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { dedupe } from './duplicates.mjs';
 import { add, load, today, update } from './research.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 
 const HELP = `systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
-systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format`;
+systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
+systematic dedupe <topic> [--merge <idA>,<idB>] [--keep-both <idA>,<idB>]   merges certain duplicates, lists the rest`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -63,11 +66,36 @@ function importExport(topic, o) {
   return { database: o.database, records: records.length, ...done, encoding, skipped, ...(skipped.length ? { note: `${skipped.length} part(s) of the file were not read: see skipped` } : {}) };
 }
 
+function duplicates(topic, o) {
+  opened(topic);
+  return update(topic, (review) => {
+    const { certain, uncertain } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'] });
+    const records = Object.values(review.records);
+    const dups = records.filter((r) => r.duplicateOf);
+    const line = (r) => `${r.id} -> ${r.duplicateOf}: ${r.duplicateWhy}: ${r.title}`;
+    const shown = (id) => {
+      const { title, year, journal, doi, pmid } = review.records[id];
+      return { id, title, year, journal, doi, pmid };
+    };
+    const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)] }));
+    const fullList = join('research', topic, 'duplicates.md');
+    const flat = (s) => String(s ?? '-').replace(/\s+/g, ' ');
+    writeFileSync(fullList, ['# Duplicates', '', '## Merged (undo: --keep-both <id>,<id>)', '', ...dups.map((r) => `- ${flat(line(r))}`), '',
+      '## Uncertain (answer: --merge or --keep-both <id>,<id>)', '',
+      ...pairs.flatMap((p) => [`- ${p.why}`, ...p.records.map((r) => `  ${[r.id, r.title, r.year, r.journal, r.doi, r.pmid].map(flat).join(' | ')}`)]), ''].join('\n'));
+    return {
+      records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
+      uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,
+      ...(certain.length > 30 || pairs.length > 20 ? { note: `not all are shown here: read ${fullList}` } : {}),
+    };
+  });
+}
+
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const one = { type: 'string' };
-    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one } });
-    const commands = { search: () => search(topic, values), import: () => importExport(topic, values) };
+    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one } });
+    const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);
   } catch (error) {
     console.error(`systematic: ${error.message.replace(/\s*\n\s*/g, ' ')}`);
