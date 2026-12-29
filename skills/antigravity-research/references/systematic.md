@@ -78,7 +78,7 @@ systematic dedupe <topic> --keep-both <group>
 systematic suggest <topic> --pass 1 --by claude --decisions <file.json>
 [{ "id": "MED-1", "verdict": "include", "reason": "randomised comparison" }]
 ```
-`verdict` is include, exclude or maybe.
+`verdict` is include, exclude or maybe. At pass 1 never exclude because an outcome is not in the abstract: the paper may still report it, so write maybe. Tell the reviewers the same.
 
 **The people.** One sheet per reviewer:
 ```

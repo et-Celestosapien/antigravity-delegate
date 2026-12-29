@@ -86,3 +86,19 @@ Two articles further down the list (PMC12612958, PMC12718656) had been tried ear
 - RoB 2 agreement with the review, per domain, on the three found trials with open full text in PMC that have the lowest PubMed IDs: Ramos-Martinez 2021 (34831403), Moorlag 2022 (35247264) and Ten Doesschate 2022 (35489606).
 
 **Limits of this test.** The review rates all three of those trials low risk in every domain, so the RoB 2 comparison can show false alarms but not missed problems. One review on one question says little about other questions.
+
+### Result of pass 1 (30 December 2026): failed
+
+The two AI screeners together kept **9 of the 10** trials (90%). The pass mark was all 10. The mark stays as it was set.
+
+| | Trials kept | Records kept (include or maybe) | Records it would leave out |
+|---|---|---|---|
+| Gemini alone | 9 of 10 | 61 of 468 | 407 (87%) |
+| Claude alone (Sonnet, without Gemini's answers) | 9 of 10 | 28 of 468 | 440 (94%) |
+| Kept by either | **9 of 10** | 65 of 468 | 403 (86%) |
+
+**The trial both left out** is Ramos-Martinez 2021 (34831403), both times because it "did not test for COVID-19 infection". The abstract reports only antibodies and cytokines. The full text reports infections (9 with placebo, 14 with BCG) and two hospital admissions. The mistake is in the rule the screeners followed: an outcome missing from an abstract was read as an outcome not measured. Two AI readers did not protect against it, because both made the same mistake; two people following the same rule could too.
+
+**What this means.** AI suggestions must not be used to leave out records unseen. In this tool they cannot: people decide every record.
+
+**Changed afterwards:** at title and abstract, an outcome the abstract does not mention now makes a record "unsure", never "exclude". Whether that is enough is not shown yet: repeating this review would test the rule on the case it was written for, so it needs a different published review.

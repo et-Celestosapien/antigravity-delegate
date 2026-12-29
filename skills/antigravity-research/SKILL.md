@@ -63,7 +63,7 @@ research suggest <topic>
 ```
 Then read `research list <topic>` whole. Each line shows Gemini's `in`, `?` or `out` with its reason and trial, suggested `in` first, plus flags and possible same trials.
 - Decide every `in` and `?` paper yourself: read its abstract (`research list <topic> --paper <id>`).
-- Look through the `out` list for mistakes, such as a relevant trial or its secondary report; read the abstract of any in doubt. Gemini can be wrong.
+- Look through the `out` list for mistakes, such as a relevant trial, its secondary report, or one left out only because its abstract does not mention the outcome (the paper may); read the abstract of any in doubt. Gemini can be wrong.
 
 Look at each flag:
 - `asked for: ...` (a title note): the identifier led to a paper with a slightly different title. Make sure it is the paper meant, not a protocol, erratum or secondary report.

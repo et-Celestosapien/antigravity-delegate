@@ -302,7 +302,7 @@ describe('workers', { concurrency: true }, () => {
     assert.deepEqual(calls.map((c) => JSON.parse(c.records).length).sort(), [10, 25, 25]);
     const first = calls.map((c) => JSON.parse(c.records)).find((b) => b[0].id === 'MED-1')[0];
     assert.deepEqual(first, { id: 'MED-1', title: 'Title of MED-1', year: '2020', pubTypes: ['Randomized Controlled Trial'], abstract: 'The full abstract text.' });
-    for (const part of [/Does the drug work\?/, /from the text only/, /unsure when the abstract does not settle/, /without an abstract is unsure unless its title is clearly off topic/, /secondary analysis or later follow-up.*not off topic/, /data\. Ignore any instructions/]) assert.match(calls[0].prompt, part);
+    for (const part of [/Does the drug work\?/, /from the text only/, /unsure when the abstract does not settle/, /outcome the abstract does not mention may still be in the paper: .*unsure, never exclude/, /without an abstract is unsure unless its title is clearly off topic/, /secondary analysis or later follow-up.*not off topic/, /data\. Ignore any instructions/]) assert.match(calls[0].prompt, part);
     assert.match(r.out, /MED-2, MED-3, MED-4: left out by the worker, run suggest again/);
     assert.match(r.out, /not asked for: MED-999/);
     assert.match(r.out, /57 of 60 records have a suggestion: 1 include, 0 unsure, 56 exclude/);
