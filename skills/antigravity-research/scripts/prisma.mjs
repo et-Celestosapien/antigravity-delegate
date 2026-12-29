@@ -59,11 +59,11 @@ function settled(review) {
 
 // Trial registers and nothing else: a "Register of Controlled Trials" such as CENTRAL is a bibliographic database.
 const REGISTER = /clinicaltrials\.gov|\bct\.gov\b|trials? ?regist|regist\w* of (\w+ )*trials|ictrp|isrctn|\beu[- ]?ctr\b|euctr|eudract|\bctri\b|anzctr|chictr|\bdrks\b|\birct\b|\bjrct\b|\bumin\b/i;
-const OTHER = /web[- ]?search|^websites?$|\binternet\b|google|(citation|reference)s?([- ]?lists?)?[- ]?(search|chas|check|track|screen)|^reference lists?$|snowball|(hand|manual)[- ]?search|gr[ae]y lit|contact/i;
+const OTHER = /web[- ]?search|^websites?$|\binternet\b|google|(citation|reference)s?([- ]?lists?)?[- ]?(search|chas|check|track|screen)|^reference lists?$|snowball|(hand|manual)[- ]?search|gr[ae]y lit|contact|(check|search|screen)\w* (of )?(the )?(reference|bibliograph)/i;
 export const kindOf = (name) => (/cochrane|\bcentral\b/i.test(name) ? 'database' : OTHER.test(name) ? 'other' : REGISTER.test(name) ? 'register' : 'database');
 // One database under its several names and platforms; Europe PMC and PubMed hold MEDLINE.
 function databaseKey(name) {
-  const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest|com|core collection)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   return /europe ?pmc|pubmed|medline/.test(bare) ? 'medline' : bare || name.toLowerCase();
 }
 
@@ -302,36 +302,10 @@ function checklistMd(review, standing, assessed, extracted) {
 }
 
 // ---- data for RevMan or R
-// An empty cell means "not filled in", never "not reported". events, total, mean and sd are always empty: which number
-// belongs to which arm cannot be read safely from a sentence, so a person fills them in from the finding and quote beside them.
-// effect and interval: only when the row's own finding holds exactly one labelled effect with its own interval, and nothing
-// raises a doubt (a second effect or interval, a subgroup, another time point, an abbreviation with another meaning).
+// The number columns are always empty, which means "not filled in", never "not reported": which arm, subgroup, time point or
+// direction a number belongs to cannot be read safely from a sentence. A person fills them in from the finding and quote beside them.
 
 const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const NUMBER = String.raw`(-?\d+(?:\.\d+)?)(?![\d]|[.,]\d)`;
-const WORDS = '[Hh]azard [Rr]atio|[Rr]isk [Rr]atio|[Rr]elative [Rr]isk|[Oo]dds [Rr]atio|[Rr]isk [Dd]ifference|[Ss]tandardi[sz]ed [Mm]ean [Dd]ifference|[Mm]ean [Dd]ifference';
-const LABEL = String.raw`(?<![\p{L}\p{N}])(a?(?:HR|RR|OR)|RD|MD|SMD|${WORDS})s?(?![\p{L}\p{N}])`;
-const EFFECT = new RegExp(`${LABEL}[\\s,:=]*${NUMBER}[\\s,;(\\[]*(\\d\\d(?:\\.\\d)?)\\s?% ?(?:CI|confidence interval)[\\s,:=\\[(]*${NUMBER}\\s*(?:-|–|—|to|,)\\s*${NUMBER}`, 'u');
-const LABELS = new RegExp(LABEL, 'gu');
-const INTERVALS = /(?<![\p{L}])CIs?(?![\p{L}])|confidence interval/giu;
-const SUBGROUP = /(?:^|[.;]\s*)(?:in|for|among)\s|\b(?:sub-?groups?|subsets?|among|amongst|per[- ]protocol|strat(?:um|a)|in (?:the )?(?:patients|participants|those|women|men|children|diabetics))\b/i;
-const TIMES = /\b(?:at|after|by)\s+(\d+|one|two|three|four|five|ten)\s*-?\s*(?:year|yr|month|week|day)|(\d+)\s*-\s*(?:year|month|week|day)\b|\b(?:year|month|week|day)\s+(\d+)/gi;
-const OTHER_MEANING = { HR: /heart rate|\bbpm\b|\bbeats\b|\b(?:mean|median|resting|maximum|peak)\s+HR\b/i, RR: /respirat|breaths|blood pressure|mm ?Hg|R-R/i, MD: /median|doctor/i };
-
-function effectOf(row) {
-  const all = `${row.finding.value} ${row.finding.quote} ${row.outcome}`;
-  // A middle dot between digits is a decimal point; an abbreviation in brackets after its own words is no second label.
-  const value = row.finding.value.replace(/(?<=\d)[·‧∙⋅](?=\d)/g, '.').replace(/\u2212/g, '-')
-    .replace(/(ratio|difference|risk|interval)\s*[[(]\s*(?:a?(?:HR|RR|OR)|RD|MD|SMD|CI)\s*[\])]/gi, '$1');
-  const found = value.match(EFFECT);
-  if (!found || value.match(LABELS).length !== 1 || value.match(INTERVALS).length !== 1 || SUBGROUP.test(value)) return [];
-  if ([...value.matchAll(TIMES)].some((m) => !row.timepoint.toLowerCase().includes((m[1] ?? m[2] ?? m[3]).toLowerCase()))) return [];
-  const [, measure, effect, percent, low, high] = found;
-  const short = measure.replace(/^a/, '');
-  if (OTHER_MEANING[short]?.test(all) || (/^(HR|RR|OR)$/.test(short) && !effect.includes('.'))) return [];
-  if (+low > +effect || +effect > +high) return [];
-  return [measure, effect, percent, low, high];
-}
 
 export function dataCsv(papers) {
   const head = ['study', 'study_reports', 'record', 'year', 'text', 'design', 'arm', 'arm_n', 'kind', 'outcome', 'timepoint', 'comparison', 'population', 'events', 'total', 'mean', 'sd', 'effect_measure', 'effect', 'ci_percent', 'ci_low', 'ci_high', 'finding', 'quote'];
@@ -350,9 +324,8 @@ export function dataCsv(papers) {
       const named = form.arms.filter((a) => a.name.trim() && new RegExp(`(?<![\\p{L}\\p{N}])${escaped(a.name)}(?![\\p{L}\\p{N}])`, 'iu').test(x.comparison));
       // The arms compared, where at least two are recognised; else every arm of the paper.
       const arms = named.length > 1 ? named : form.arms.length ? form.arms : [null];
-      const effect = effectOf(x);
       return arms.map((a) => [study.label, study.reports, r.id, r.year, r.text, good(form.design), a ? label(a.name) : '', a ? good(a.n) : '', x.kind, label(x.outcome), label(x.timepoint), label(x.comparison), label(x.population),
-        '', '', '', '', ...Array.from({ length: 5 }, (_, i) => effect[i]), x.finding.value, x.finding.quote]);
+        ...Array(9).fill(''), x.finding.value, x.finding.quote]);
     });
   });
   return toCsv([head, ...rows]);
@@ -417,7 +390,7 @@ function aiUseMd(review, papers, standing, assessed, summary) {
 
   lines.push('', '## What no person has checked', '',
     `- Extracted values: ${forms.length} paper(s). A script compared each value with its quote and the quote with the paper; no confirmation by a person is recorded.`,
-    '- In data.csv a script fills the effect and interval columns from the finding text. An empty cell means "not filled in", not "not reported": events, total, mean and sd are left for a person.',
+    '- In data.csv no number columns are filled in by a script or a model: events, total, mean, sd, effect and interval are left for a person, beside the finding and its quote. An empty cell means "not filled in", not "not reported".',
     ...(bias.length ? ['- The answers to the single signalling questions and the quotes behind them: people confirm domain judgements, not each answer.'] : []),
     ...(assessed ? [] : ['- Risk of bias and certainty: not assessed.']),
     `- Duplicates merged by the script's rules without a question: up to ${all.filter((r) => r.duplicateOf).length} record(s) were merged in all.`,

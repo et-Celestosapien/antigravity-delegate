@@ -110,31 +110,19 @@ const rowsOf = (...papers) => {
   const [head, ...rows] = parseCsv(Buffer.from(dataCsv(papers)));
   return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
 };
-const effectOf = (finding, more) => { const [r] = rowsOf(paperOf([finding], more)); return [r.effect_measure, r.effect, r.ci_low, r.ci_high].join(' '); };
 
-test('data.csv: no number per arm is read from the text, whatever it looks like', () => {
+test('data.csv: no number is read from the text, however plain it looks', () => {
   for (const finding of [
-    'At 1 year, surgery 12/100, control 20/100; at 5 years, surgery 30/100, control 40/100',
-    'In diabetics, surgery 5/10, control 6/10. Overall, surgery 30/100, control 40/100',
-    'resection vs control: 12/100 vs 20/100', 'surgery 120/80 mmHg, control 130/90 mmHg', 'surgery mean 4.1 (SD 1.2), control mean 5.0 (SD 1.4)',
+    'HR 0.75 (95% CI 0.60-0.94)', 'At 10 years, HR 0.75 (95% CI 0.60-0.94)', 'Women: HR 0.75 (95% CI 0.60-0.94)', 'Control vs surgery: HR 1.43 (95% CI 1.06-1.67)',
+    'At 1 year, surgery 12/100, control 20/100; at 5 years, surgery 30/100, control 40/100', 'surgery mean 4.1 (SD 1.2), control mean 5.0 (SD 1.4)',
   ]) {
     const rows = rowsOf(paperOf([finding]));
     assert.equal(rows.length, 2, finding);
-    for (const r of rows) assert.deepEqual([r.events, r.total, r.mean, r.sd, r.finding, r.quote], ['', '', '', '', finding, `q ${finding}`]);
+    for (const r of rows) {
+      for (const column of ['events', 'total', 'mean', 'sd', 'effect_measure', 'effect', 'ci_percent', 'ci_low', 'ci_high']) assert.equal(r[column], '', `${column}: ${finding}`);
+      assert.deepEqual([r.finding, r.quote], [finding, `q ${finding}`]);
+    }
   }
-});
-
-test('data.csv: an effect only when the finding holds one, labelled, with its own interval', () => {
-  assert.equal(effectOf('HR 0.75 (95% CI 0.60-0.94)'), 'HR 0.75 0.60 0.94');
-  assert.equal(effectOf('HR 0\u00b775 (95% CI 0\u00b760\u20130\u00b794)'), 'HR 0.75 0.60 0.94');
-  assert.equal(effectOf('hazard ratio 0.8, 95% confidence interval 0.7 to 0.9; p=0.01'), 'hazard ratio 0.8 0.7 0.9');
-  assert.equal(effectOf('standardised mean difference -0.30 (95% CI -0.50 to -0.10)'), 'standardised mean difference -0.30 -0.50 -0.10');
-  for (const finding of [
-    'mean HR 72 bpm', 'HR 72', 'HR 0.75', 'mean HR 72.5 (95% CI 70.1-74.0)', 'heart rate (HR) 72.5 (95% CI 70.1-74.0)',
-    'HR 0.75 (95% CI 0.60-0.94); adjusted HR 0.70 (95% CI 0.55-0.90)', 'HR 0.75 (95% CI 0.60-0.94) and 0.80 (95% CI 0.70-0.95)',
-    'at 1 year HR 0.75 (95% CI 0.60-0.94)', 'In diabetics, HR 0.75 (95% CI 0.60-0.94)', 'HR 0.75 (95% CI 0.60-0.94) in the per-protocol set',
-    'HR 1.75 (95% CI 0.60-0.94)', 'MD 3.0 (95% CI 1.0-5.0) in median survival', 'RR 18.5 (95% CI 17.0-20.0) breaths',
-  ]) assert.equal(effectOf(finding), '   ', finding);
   assert.match(buildReport(review([rec('R1', { two: 'include' })]), [paperOf(['x'])]).files['ai-use.md'], /empty cell[^\n]*not filled in[^\n]*not[^\n]*not reported/i);
 });
 
@@ -172,13 +160,13 @@ test('source kinds, and what counts as two databases', () => {
   };
   for (const name of ['Cochrane Central Register of Controlled Trials', 'CENTRAL', 'Embase', 'Web of Science', 'Science Citation Index', 'Some new index']) assert.equal(kind(name), 'database', name);
   for (const name of ['ClinicalTrials.gov', 'WHO ICTRP', 'EU CTR', 'EU Clinical Trials Register', 'EudraCT', 'ISRCTN', 'ANZCTR', 'ChiCTR', 'DRKS']) assert.equal(kind(name), 'register', name);
-  for (const name of ['web search', 'Google Scholar', 'citation searching', 'citation chasing', 'snowballing', 'manual search', 'hand-searching', 'reference list checking']) assert.equal(kind(name), 'other', name);
+  for (const name of ['web search', 'Google Scholar', 'citation searching', 'citation chasing', 'snowballing', 'manual search', 'hand-searching', 'reference list checking', 'checking reference lists']) assert.equal(kind(name), 'other', name);
   const called = (...sources) => {
     const r = review([rec('R1', { two: 'include' })], { protocol: {} });
     r.searches = sources.map((source) => ({ ...r.searches[0], source }));
     return buildReport(r, []).name;
   };
-  for (const pair of [['PubMed', 'Europe PMC'], ['PubMed', 'MEDLINE (Ovid)'], ['Embase', 'Embase via Ovid'], ['PubMed', 'ClinicalTrials.gov'], ['PubMed', 'snowballing']]) assert.equal(called(...pair), 'Evidence review', pair.join());
+  for (const pair of [['PubMed', 'Europe PMC'], ['PubMed', 'MEDLINE (Ovid)'], ['Embase', 'Embase via Ovid'], ['Embase', 'Embase.com'], ['Web of Science', 'Web of Science Core Collection'], ['PubMed', 'ClinicalTrials.gov'], ['PubMed', 'snowballing']]) assert.equal(called(...pair), 'Evidence review', pair.join());
   assert.equal(called('PubMed', 'Embase'), 'Systematic review');
   const r = review([rec('R1', { two: 'include' })]);
   r.searches[0].source = 'Some new index';
