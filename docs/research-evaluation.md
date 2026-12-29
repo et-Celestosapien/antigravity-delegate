@@ -55,3 +55,34 @@ Numbers were copied correctly; the sentences around them were the weak point.
 - A complete review from question to summary with the final version.
 - Supplied PDFs in a real review.
 - Whether a clinician agrees with the conclusions.
+
+## The test of the systematic workflow against a published review (chosen 29 December 2026)
+
+Written and committed before any screening. Results are not yet in.
+
+**Review:** Inauen, LaBroome, Maldari et al. "Efficacy of Bacille Calmette–Guérin Against COVID-19 Hospitalisation: A Meta-Analysis and Systematic Review of Randomised Control Trials". Vaccines 2025;13(3):267. DOI 10.3390/vaccines13030267, PMC11945481, CC BY 4.0. It asks whether BCG vaccination reduces COVID-19 infection and hospitalisation, includes 11 placebo-controlled randomised trials and rates each with RoB 2 in a table.
+
+**How it was chosen.** 150 PMC articles from one NCBI search (systematic review, randomised trials, RoB 2, a field-tagged strategy, CC BY, 2020 to 2025), taken in the order of relevance the search returned them. The first was to be used that prints its complete PubMed strategy with a search date, gives 300 to 800 records in PubMed up to that date (200 to 1,200 if no candidate does), finds at least 10 included trials, names them by PubMed ID and gives RoB 2 per domain for at least three with open full text. Seven were checked:
+
+| Position | Article | Outcome |
+|---|---|---|
+| 1 | PMC12616575 | its PubMed search returned 1,560 records |
+| 2 | PMC11345588 | 825 records: only for the wider range |
+| 3 | PMC12272608 | 3 included trials |
+| 4 | PMC12630997 | 6 included trials |
+| 5 | PMC12157968 | 115 records |
+| 6 | PMC12392162 | 2,153 records |
+| 7 | PMC11945481 | **used** |
+
+Two articles further down the list (PMC12612958, PMC12718656) had been tried earlier and rejected, also before any screening: their strategies found 4 of 11 and 9 of 20 of their own trials. No abstract was read to choose.
+
+**Search.** The MEDLINE strategy as printed, in PubMed, limited to records entered by 15 March 2024, the review's search date: **468 records**. PubMed does not recognise one term in it (`BCGbacile`, apparently a typing error in the review); it was left as printed. **10 of the 11 included trials are found**; Upton 2022 is not. Screening can only be judged on those 10.
+
+**Pass mark, fixed in advance:** the AI suggestions (kept by Gemini or by Claude; "maybe" counts as kept) keep at least 95% of the included trials that the search found. With 10 trials this means all 10.
+
+**Also reported, without a pass mark:**
+- each AI alone;
+- the share of records each would exclude;
+- RoB 2 agreement with the review, per domain, on the three found trials with open full text in PMC that have the lowest PubMed IDs: Ramos-Martinez 2021 (34831403), Moorlag 2022 (35247264) and Ten Doesschate 2022 (35489606).
+
+**Limits of this test.** The review rates all three of those trials low risk in every domain, so the RoB 2 comparison can show false alarms but not missed problems. One review on one question says little about other questions.
