@@ -121,6 +121,23 @@ export async function linked(record, keep = () => true) {
   return records;
 }
 
+const paperIds = (r) => ({ pmid: /^\d+$/.test(r.pmid) ? r.pmid : '', pmcid: /^PMC\d+$/.test(r.pmcid) ? r.pmcid : '', doi: r.doi?.toLowerCase() ?? '' });
+// One paper only when an identifier is shared and none that both have differs.
+const samePaper = (a, b) => Object.keys(a).some((k) => a[k] && a[k] === b[k]) && Object.keys(a).every((k) => !a[k] || !b[k] || a[k] === b[k]);
+
+// For records another database gave: each record's id to the PMC id of its open full text, or ''.
+export async function openText(records) {
+  const queries = records.map((r) => {
+    const { pmid, pmcid, doi } = paperIds(r);
+    return pmid ? `(EXT_ID:${pmid} AND SRC:MED)` : pmcid ? `PMCID:${pmcid}` : doi ? `DOI:${quoted(doi)}` : '';
+  }).filter(Boolean);
+  const found = queries.length ? (await search(queries.join(' OR '), 4 * queries.length)).records.filter((f) => f.openAccess) : [];
+  return new Map(records.map((r) => {
+    const open = new Set(found.filter((f) => samePaper(paperIds(r), paperIds(f))).map((f) => f.pmcid));
+    return [r.id, open.size === 1 ? [...open][0] : ''];
+  }));
+}
+
 export async function fullText(pmcid) {
   try { return await get(`/${pmcid}/fullTextXML`); } catch (error) {
     if (error.status === 'HTTP 404') return null;

@@ -682,3 +682,30 @@ test('status: a ROBINS-I command names the confounders it needs', async (t) => {
   s.change((r) => { r.question.confounders = ['age']; });
   assert.doesNotMatch(await run(), /--confounders/);
 });
+
+test('called: "systematic" needs a confirmed risk of bias for every study on one outcome, and status says the same', async (t) => {
+  const s = sandbox(t);
+  await s.start(undefined, [A, B]);
+  s.change((r) => {
+    r.searches = ['PubMed', 'Embase'].map((source) => ({ source, query: 'q', date: '2026-12-01', hits: 2, taken: 2, cut: false }));
+    for (const x of Object.values(r.records)) Object.assign(x, { sources: [{ name: 'PubMed', id: x.id }], human: Object.fromEntries([1, 2].map((p) => [p, { AB: { verdict: 'include', reason: '' }, CD: { verdict: 'include', reason: '' } }])), agreed: Object.fromEntries([1, 2].map((p) => [p, { verdict: 'include', reason: '', by: 'AB + CD' }])) });
+  });
+  const bare = ok(await s.systematic('report', 'a'));
+  assert.equal(bare.called, 'Evidence review');
+  assert.match(bare.notSystematicBecause.join(), /risk of bias is not confirmed for every included study/);
+  assert.match(readFileSync(join(s.root, 'research', 'a', 'checklist.md'), 'utf8'), /\| 1 \| Title \|.*not met: risk of bias is not confirmed/);
+  assert.deepEqual(ok(await s.systematic('status', 'a')).report.notSystematicBecause, bare.notSystematicBecause);
+
+  // Refused while anything drafted is open: one line a command, the trials listed.
+  s.replies({ bias: { [A]: drafted(A), [B]: drafted(B) }, grade: factors(A) });
+  const made = ok(await s.bias('rob2', '--reviewer', 'ab'));
+  const refused = (await s.systematic('report', 'a')).err.trim().split('\n');
+  assert.equal(refused.length, 3, refused.join('\n'));
+  assert.match(refused[1], /risk of bias, "Overall survival": .*MED-101, MED-102; run systematic bias a --tool rob2 --outcome "Overall survival" --reviewer <initials>/);
+  assert.equal(refused[1].match(/systematic bias/g).length, 1);
+  assert.doesNotMatch(refused.join(), /robins/);
+  ok(await s.confirm('ab', s.filled(made.sheet, { '*': 'accept' })));
+  const graded = ok(await s.grade('--reviewer', 'ab'));
+  ok(await s.confirm('ab', s.filled(graded.sheet, { '*': 'accept', 'randomised|indirectness': '0' })));
+  assert.equal(ok(await s.systematic('report', 'a')).called, 'Systematic review');
+});

@@ -9,7 +9,7 @@ import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { dedupe } from './duplicates.mjs';
 import * as judgements from './judgements.mjs';
 import { REPORT_FILES, buildReport, kindOf } from './prisma.mjs';
-import { add, gather, lanes, load, protocolFirst, screeningBegan, stillOpen, today, update } from './research.mjs';
+import { add, gather, lanes, load, peopleBegan, protocolFirst, screeningBegan, stillOpen, today, update } from './research.mjs';
 import { GEMINI, agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows, withdraw } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 import { status } from './status.mjs';
@@ -20,7 +20,7 @@ systematic one-reviewer <topic> [--undo]   records that the user says one person
 systematic status <topic>   what is done, who is waited for and the next command; changes nothing
 systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
 systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
-systematic dedupe <topic> [--merge <idA>,<idB>[,...]] [--keep-both <idA>,<idB>[,...] | <group>]   merges certain duplicates, lists the rest;
+systematic dedupe <topic> [--merge <idA>,<idB>[,...]] [--keep-both <idA>,<idB>[,...] | <group>] [--reviewer <initials of who answered>]   merges certain duplicates, lists the rest;
                                                      --merge says that all those named are one paper, --keep-both that all are different
 Screening, pass 1 on title and abstract, pass 2 on full text. Only people decide:
 systematic suggest <topic> --pass 1|2 --by claude --decisions <file.json>   [{ "id", "verdict": "include"|"exclude"|"maybe", "reason" }]; Gemini's: research suggest
@@ -72,7 +72,7 @@ function protocolCommand(topic, o, amending) {
     if (amending && !versions.length) fail(`there is no protocol to amend: systematic protocol ${topic} --file <protocol.md>`);
     const n = versions.length + 1;
     const path = (name) => join('research', topic, name);
-    const version = { file: `protocol-${n}.md`, date: today(), sha256: sha256(bytes), ...(amending ? { reason: o.reason.trim() } : {}), ...(screeningBegan(review) ? { afterScreening: true } : {}) };
+    const version = { file: `protocol-${n}.md`, date: today(), sha256: sha256(bytes), ...(amending ? { reason: o.reason.trim() } : {}), ...(peopleBegan(review) ? { afterScreening: true } : screeningBegan(review) ? { afterSuggestions: true } : {}) };
     const written = [];
     if (amending) {
       const last = versions.at(-1);
@@ -89,6 +89,7 @@ function protocolCommand(topic, o, amending) {
     return {
       stored: path(version.file), ...version, ...(written.length ? { changes: path(written[0][0]) } : {}),
       ...(version.afterScreening ? { note: 'screening had already begun: the report says so' } : {}),
+      ...(version.afterSuggestions ? { note: 'only AI suggestions for screening exist, no person or sheet has begun: the report says so' } : {}),
       ...(amending ? { remind: 'a registered protocol (PROSPERO) is updated by the user too' } : { remind: 'registering it (PROSPERO, https://www.crd.york.ac.uk/prospero/) is for the user to do' }),
     };
   });
@@ -157,7 +158,7 @@ function unmark(review) {
 function duplicates(topic, o) {
   opened(topic);
   return update(topic, (review) => {
-    const { certain, uncertain, large } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'] });
+    const { certain, uncertain, large } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'], by: o.reviewer === undefined ? undefined : initials(o.reviewer) });
     const unmarked = unmark(review);
     const records = Object.values(review.records);
     const dups = records.filter((r) => r.duplicateOf);
@@ -486,7 +487,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
       withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values), drop: () => drop(topic, values), report: () => reportCommand(topic) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);
   } catch (error) {
-    console.error(`systematic: ${error.message.replace(/\s*\n\s*/g, ' ')}`);
+    console.error(`systematic: ${error.keepLines ? error.message : error.message.replace(/\s*\n\s*/g, ' ')}`);
     process.exitCode = 1;
   }
 }

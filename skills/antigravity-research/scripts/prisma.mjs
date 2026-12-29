@@ -1,7 +1,7 @@
 // PRISMA 2020: the counts, the flow diagram and the report files, all from what is recorded. Nothing is typed in or computed from a result.
 import { readFileSync } from 'node:fs';
 import { findDuplicates, goesOn, trialKey } from './duplicates.mjs';
-import { biasState, bodies, draftId, gradeJudged, openJudgements, outcomesOf, trialsOf } from './judgements.mjs';
+import { biasState, bodies, draftId, gradeJudged, openSummary, outcomesOf, trialsOf } from './judgements.mjs';
 import { agree, atPass } from './sheets.mjs';
 import { live, toCsv, verified } from './tables.mjs';
 
@@ -171,7 +171,10 @@ export function counts(review) {
 
 function standingOf(review) {
   const databases = new Set(review.searches.map((s) => s.source).filter((s) => s && kindOf(s) === 'database').map(databaseKey));
-  const missing = [!review.protocol && 'no protocol is recorded', databases.size < 2 && `${plural(databases.size, 'database')} ${databases.size === 1 ? 'was' : 'were'} searched, not at least two`].filter(Boolean);
+  // With no study included there is nothing to assess.
+  const rated = !trialsOf(review).length || outcomesOf(review).some((o) => biasState(review, o).every((t) => !t.why));
+  const missing = [!review.protocol && 'no protocol is recorded', databases.size < 2 && `${plural(databases.size, 'database')} ${databases.size === 1 ? 'was' : 'were'} searched, not at least two`,
+    !rated && 'risk of bias is not confirmed for every included study on at least one named outcome'].filter(Boolean);
   const single = [1, 2].flatMap((pass) => {
     const judged = atPass(review, pass).map((r) => Object.keys(r.human?.[pass] ?? {})).filter((who) => who.length);
     const alone = judged.filter((who) => who.length === 1);
@@ -190,7 +193,7 @@ function standingOf(review) {
   return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single: alone.join(' '), screening: single, bias: rests[0], certainty: rests[1] };
 }
 // A protocol stored after anyone, person or model, had begun to screen is said to be late wherever the review is described.
-const lateNote = (review) => (review.protocol?.versions?.[0].afterScreening ? 'The protocol was stored after screening had begun.' : '');
+const lateNote = (review) => (review.protocol?.versions?.[0].afterScreening ? 'The protocol was stored after screening had begun.' : review.protocol?.versions?.[0].afterSuggestions ? 'The protocol was stored after AI suggestions for screening had been made.' : '');
 const notCalled = (standing) => (standing.missing.length ? `This is called an evidence review because ${standing.missing.join(' and ')}.` : '');
 
 // Searches whose last run took fewer records than it found.
@@ -333,7 +336,7 @@ function checklistMd(review, standing, assessed, extracted) {
     '## Item 16b: reports sought and not included', '',
     ...(excluded.length ? excluded.map((r) => { const [where, why] = box(r); return `- ${md(r.id)}: ${md(r.title)} (${md(r.year) || 'no year'}): ${where === 'notRetrieved' ? 'not retrieved' : md(why)}`; }) : ['None.']), '',
     ...(versions.length ? ['## Items 24b and 24c: protocol and amendments', '',
-      ...versions.map((v, i) => `- ${v.file}, ${v.date}, ${i ? `amendment${v.afterScreening ? ', made after screening began' : ''}: ${md(v.reason)} (changes: ${v.file.replace(/\.md$/, '.diff')})` : `first version${v.afterScreening ? ', stored after screening began' : ''}`}; SHA-256 ${v.sha256}`), ''] : [])].join('\n');
+      ...versions.map((v, i) => `- ${v.file}, ${v.date}, ${i ? `amendment${v.afterScreening ? ', made after screening began' : v.afterSuggestions ? ', made after AI suggestions for screening' : ''}: ${md(v.reason)} (changes: ${v.file.replace(/\.md$/, '.diff')})` : `first version${v.afterScreening ? ', stored after screening began' : v.afterSuggestions ? ', stored after AI suggestions for screening' : ''}`}; SHA-256 ${v.sha256}`), ''] : [])].join('\n');
 }
 
 // ---- data for RevMan or R
@@ -409,7 +412,9 @@ function aiUseMd(review, papers, standing, assessed, summary) {
     : [{ who, what: `${entry.trial}, design`, said: c.judgement, ai: entry.kind }]));
   if (rows.length) lines.push(`- Judgement rows confirmed (design, risk of bias, GRADE): ${tally(rows.map((x) => x.who))}`);
   const held = review.answers?.length;
-  if (held) lines.push(`- Duplicate questions answered by a person: ${held} (who is not recorded)`);
+  const named = (review.answers ?? []).filter((a) => a.by);
+  if (named.length) lines.push(`- Duplicate questions answered by a person: ${tally(named.map((a) => a.by))}`);
+  if (held > named.length) lines.push(`- Duplicate questions answered in the session, by whom was not recorded: ${held - named.length}`);
 
   lines.push('', '## Where people overruled the AI', '');
   const before = lines.length;
@@ -444,11 +449,8 @@ export function buildReport(review, papers, { summary } = {}) {
   const total = counts(review);
   const assessed = Object.keys(review.judgements?.bias ?? {}).length + Object.keys(review.judgements?.grade ?? {}).length > 0;
   if (assessed) {
-    const open = openJudgements(review).map((line) => {
-      const outcome = line.match(/"(.*?)"/)?.[1] ?? '<outcome>';
-      return `${line} (systematic ${line.startsWith('GRADE') ? 'grade' : 'bias --tool rob2|robins-i'} ${review.topic} --outcome "${outcome}" --reviewer <initials>, then systematic confirm)`;
-    });
-    if (open.length) fail(`judgements wait for a person: ${some(open)}`);
+    const open = openSummary(review);
+    if (open.length) throw Object.assign(new Error(['judgements wait for a person:', ...open].join('\n')), { keepLines: true });
   }
   const standing = standingOf(review);
   const graded = assessed ? [...new Set(Object.values(review.judgements.bias ?? {}).map((e) => e.outcome))].flatMap((outcome) => bodies(review, outcome).bodies.filter((b) => b.trials.length)) : [];

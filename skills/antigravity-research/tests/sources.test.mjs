@@ -37,6 +37,7 @@ const server = createServer(async (req, res) => {
     const at = +(params.get('pageToken') ?? 0);
     return send({ ...(at ? {} : { totalCount: STUDIES.length }), studies: STUDIES.slice(at, at + 1), ...(at + 1 < STUDIES.length ? { nextPageToken: String(at + 1) } : {}) });
   }
+  if (url.pathname.endsWith('/fullTextXML')) return send(fixture('fulltext.xml'));
   if (url.pathname === '/search') return send({ hitCount: europe.length, nextCursorMark: '*', resultList: { result: europe } });
   if (/\/(references|citations)$/.test(url.pathname)) return send({ hitCount: 0 });
   return send('no', 404);
@@ -383,4 +384,43 @@ test('a record new after screening is a candidate', async (t) => {
   await s.search('pubmed');
   const { records } = s.state();
   assert.deepEqual([records['MED-1'].agreed[1].verdict, records['MED-2'].status, records['MED-2'].human], ['include', 'candidate', undefined]);
+});
+
+test('a line separator inside a PubMed field loses nothing and is not warned about', () => {
+  const block = 'PMID- 7\nTI  - A title\nAB  - First\u2028second.\nCOIS- none\u2028 known\nAID - 10.1000/x [doi]\n';
+  const { records, skipped } = parseExport(block);
+  assert.deepEqual([records[0].abstract, records[0].doi, skipped], ['First second.', '10.1000/x', []]);
+});
+
+test('fetch: PubMed records get their open text from Europe PMC, only when the identifiers agree', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.search('pubmed');
+  const ids = Object.keys(s.state().records);
+  s.edit((r) => { for (const x of Object.values(r.records)) x.agreed = { 1: { verdict: 'include', reason: '', by: 'AB + CD' } }; });
+  const [open, other] = ids.map((id) => s.state().records[id]);
+  const epmc = (r, more) => ({ id: r.pmid, source: 'MED', pmid: r.pmid, pmcid: 'PMC9508991', doi: r.doi, title: r.title, isOpenAccess: 'Y', inEPMC: 'Y', ...more });
+  europe = [epmc(open), epmc(other, { doi: '10.1000/another-paper', pmcid: 'PMC1' })];
+
+  replies.set('/search', [500, 'down']);
+  const down = await s.research(['fetch', 'a']);
+  assert.equal(down.code, 1);
+  assert.match(down.err, /Europe PMC did not answer.*run fetch again/);
+  assert.deepEqual([down.json.failed.length, down.json.abstract, down.json.full], [3, [], []]);
+  assert.ok(Object.values(s.state().records).every((r) => !r.text));
+
+  replies.clear();
+  seen.length = 0;
+  const done = await s.research(['fetch', 'a']);
+  assert.equal(done.code, 0, done.err);
+  assert.deepEqual([done.json.full, done.json.abstract.length], [[open.id], 2]);
+  const asked = seen.filter((q) => q.path === '/search');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0].params.get('query'), new RegExp(`EXT_ID:${open.pmid} AND SRC:MED.* OR `));
+  assert.match((await s.research(['list', 'a', '--paper', open.id])).out, /open access/);
+  assert.doesNotMatch((await s.research(['list', 'a', '--paper', other.id])).out, /open access/);
+  // Known now: not asked again.
+  seen.length = 0;
+  assert.equal((await s.research(['fetch', 'a'])).code, 0);
+  assert.equal(seen.filter((q) => q.path === '/search').length, 0);
 });

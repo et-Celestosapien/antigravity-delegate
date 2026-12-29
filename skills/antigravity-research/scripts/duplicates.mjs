@@ -516,7 +516,7 @@ function link(review) {
 }
 
 // Takes a person's answer, then merges all that is certain.
-export function dedupe(review, { merge, keepBoth }) {
+export function dedupe(review, { merge, keepBoth, by }) {
   const { records } = review;
   const rootOf = (id) => records[id].duplicateOf ?? id;
   const groupOf = (id) => Object.values(records).filter((r) => r.id === rootOf(id) || r.duplicateOf === rootOf(id));
@@ -528,7 +528,7 @@ export function dedupe(review, { merge, keepBoth }) {
     return ids.sort();
   };
   review.answers ??= [];
-  const say = (same, ids) => { review.answers = [...review.answers.filter((a) => a.same !== same || JSON.stringify(a.ids) !== JSON.stringify(ids)), { same, ids }]; };
+  const say = (same, ids) => { review.answers = [...review.answers.filter((a) => a.same !== same || JSON.stringify(a.ids) !== JSON.stringify(ids)), { same, ids, ...(by ? { by } : {}) }]; };
   if (merge !== undefined) {
     const ids = listed(merge, '--merge');
     const groups = [...new Set(ids.map(rootOf))].map((root) => groupOf(root));

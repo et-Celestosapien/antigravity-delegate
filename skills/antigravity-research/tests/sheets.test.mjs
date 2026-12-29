@@ -21,7 +21,8 @@ function sandbox(t) {
   const env = {
     ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'),
     AGY_MODELS_SOURCE: here('../../antigravity-delegate/tests/catalog.json'), FAKE_LOG: log, FAKE_REPLIES: join(root, 'replies.json'),
-    EPMC_BASE: 'http://127.0.0.1:9', PUBMED_BASE: 'http://127.0.0.1:9', CTGOV_BASE: 'http://127.0.0.1:9',
+    // fetch asks which imported records are open: every one of these is unknown to "Europe PMC".
+    EPMC_BASE: 'data:application/json,{"hitCount":0}#', PUBMED_BASE: 'http://127.0.0.1:9', CTGOV_BASE: 'http://127.0.0.1:9',
   };
   const script = (name) => (...args) => new Promise((done) => execFile(process.execPath, [here(`../scripts/${name}.mjs`), ...args], { cwd: root, encoding: 'utf8', env, maxBuffer: 1e8 }, (error, out, err) => {
     let json; try { json = JSON.parse(out); } catch { /* text or an error */ }

@@ -775,3 +775,14 @@ test('dedupe: many open pairs of one answer are one named group, and closing it 
   const closed = await s.dedupe('--keep-both', group.group);
   assert.deepEqual([closed.json.duplicates, closed.json.uncertainPairs, closed.json.largeGroups], [9, 0, undefined], closed.err);
 });
+
+test('dedupe: --reviewer records who answered', async (t) => {
+  const s = sandbox(t);
+  await s.start('--systematic');
+  await s.imported('PubMed', PM);
+  await s.imported('Embase', EMB);
+  assert.equal((await s.dedupe('--keep-both', `${P},${E}`, '--reviewer', 'ab')).code, 0);
+  assert.deepEqual(s.state().answers.map((a) => a.by), ['AB']);
+  assert.equal((await s.dedupe('--merge', `${P},${E}`)).code, 0);
+  assert.equal(s.state().answers.at(-1).by, undefined);
+});

@@ -97,7 +97,7 @@ function ris({ tags: t }, name) {
 export function parseExport(text) {
   const isRis = /^\uFEFF?TY {2}-|[\r\n]TY {2}-/.test(text);
   if (!isRis && !/(?:^\uFEFF?|[\r\n])PMID- /.test(text)) throw new Error('neither RIS nor PubMed format: export again as RIS or PubMed');
-  const { found, stray } = isRis ? entries(text, /^([A-Z][A-Z0-9]) {2}-(?: (.*))?$/, 'TY', 'ER') : entries(text, /^([A-Z][A-Z0-9 ]{3})-(?: (.*))?$/, 'PMID');
+  const { found, stray } = isRis ? entries(text, /^([A-Z][A-Z0-9]) {2}-(?: (.*))?$/s, 'TY', 'ER') : entries(text, /^([A-Z][A-Z0-9 ]{3})-(?: (.*))?$/s, 'PMID');
   const records = []; const skipped = stray;
   for (const entry of found) {
     const { name, sourceId, ...fields } = isRis ? ris(entry, 'RIS') : medline(entry, 'PubMed');

@@ -19,7 +19,8 @@ function sandbox(t) {
   const env = {
     ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'),
     AGY_MODELS_SOURCE: here('../../antigravity-delegate/tests/catalog.json'), FAKE_LOG: join(root, 'agy.log'), FAKE_REPLIES: join(root, 'replies.json'),
-    EPMC_BASE: 'http://127.0.0.1:9', PUBMED_BASE: 'http://127.0.0.1:9', CTGOV_BASE: 'http://127.0.0.1:9',
+    // fetch asks which imported records are open: every one of these is unknown to "Europe PMC".
+    EPMC_BASE: 'data:application/json,{"hitCount":0}#', PUBMED_BASE: 'http://127.0.0.1:9', CTGOV_BASE: 'http://127.0.0.1:9',
   };
   const script = (name) => (...args) => new Promise((done) => execFile(process.execPath, [here(`../scripts/${name}.mjs`), ...args], { cwd: root, encoding: 'utf8', env }, (error, out, err) => {
     let json; try { json = JSON.parse(out); } catch { /* text or an error */ }
@@ -333,7 +334,7 @@ test('a report nobody can get: marked by hand, needs no verdict, counted as not 
   assert.equal(s.state().records[one].text, 'none');
   for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
   assert.equal(s.state().records[one].human[2], undefined);
-  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  assert.equal((await s.ok(s.systematic('agree', 'a', '--pass', '2'))).json.open.undecided, 0);
   const report = (await s.ok(s.systematic('report', 'a'))).json;
   assert.deepEqual([report.counts.notRetrieved, report.counts.assessed], [1, 2]);
   // Judged reports are not marked away.
@@ -357,4 +358,20 @@ test('no protocol: bias, grade and confirm wait for it too', async (t) => {
   for (const args of [['bias', 'a', '--tool', 'rob2', '--outcome', 'x'], ['grade', 'a', '--outcome', 'x'], ['confirm', 'a', '--reviewer', 'AB', '--file', s.file('x.csv', 'id')]]) {
     assert.match((await s.systematic(...args)).err, /systematic protocol a --file/, args[0]);
   }
+});
+
+test('amend: AI suggestions alone are not called screening; a reviewer\'s sheet is', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.protocol();
+  await s.load();
+  const [id] = Object.keys(s.state().records);
+  await s.ok(s.systematic('suggest', 'a', '--pass', '1', '--by', 'claude', '--decisions', s.file('c.json', JSON.stringify([{ id, verdict: 'include', reason: 'x' }]))));
+  const amend = async (text) => (await s.ok(s.systematic('amend', 'a', '--file', s.file(`${text}.md`, text), '--reason', 'r'))).json;
+  const early = await amend('two');
+  assert.deepEqual([early.afterScreening, early.afterSuggestions], [undefined, true]);
+  assert.match(early.note, /AI suggestions/);
+  assert.doesNotMatch(early.note, /screening had already begun/);
+  await s.ok(s.systematic('sheet', 'a', '--pass', '1', '--reviewer', 'AB'));
+  assert.equal((await amend('three')).afterScreening, true);
 });

@@ -80,9 +80,10 @@ test('report: the name, one reviewer, cut searches and no assessment are said', 
   assert.match(out.files['checklist.md'], /\| 1 \| Title \|.*not met: no protocol/);
   assert.equal(out.files['checklist.md'].match(/^\| \d+[a-f]? \|/gm).length, 42);
   assert.match(out.files['checklist.md'], /\| 3 \| Rationale \|.*to be written by the authors/);
-  r.protocol = { registered: false };
-  r.searches.push({ ...r.searches[0], source: 'Embase' });
-  assert.equal(buildReport(r, []).name, 'Systematic review');
+  // With no study included, no risk of bias is asked for.
+  const none = review([rec('R1', { two: 'exclude', why: 'no' })], { protocol: { registered: false } });
+  none.searches.push({ ...none.searches[0], source: 'Embase' });
+  assert.equal(buildReport(none, []).name, 'Systematic review');
 });
 
 test('svg: escaped, and long reasons and words stay inside their boxes', () => {
@@ -162,7 +163,7 @@ test('source kinds, and what counts as two databases', () => {
   for (const name of ['ClinicalTrials.gov', 'WHO ICTRP', 'EU CTR', 'EU Clinical Trials Register', 'EudraCT', 'ISRCTN', 'ANZCTR', 'ChiCTR', 'DRKS']) assert.equal(kind(name), 'register', name);
   for (const name of ['web search', 'Google Scholar', 'citation searching', 'citation chasing', 'snowballing', 'manual search', 'hand-searching', 'reference list checking', 'checking reference lists']) assert.equal(kind(name), 'other', name);
   const called = (...sources) => {
-    const r = review([rec('R1', { two: 'include' })], { protocol: {} });
+    const r = review([rec('R1', { one: 'exclude' })], { protocol: {} });
     r.searches = sources.map((source) => ({ ...r.searches[0], source }));
     return buildReport(r, []).name;
   };
@@ -228,6 +229,15 @@ test('command: writes the files, and after a refusal none looks current', async 
   save();
   done = await run();
   assert.equal(done.code, 1);
-  assert.match(done.err, /judgements wait for a person.*"cure".*systematic bias/);
+  assert.match(done.err, /judgements wait for a person.*"cure".*systematic bias/s);
   for (const name of ['prisma.svg', 'ai-use.md']) assert.deepEqual([existsSync(join(dir, name)), existsSync(join(dir, `previous-${name}`))], [false, true]);
+});
+
+test('duplicate answers are credited to a person only when initials were given', () => {
+  const r = review([rec('R1', { two: 'include' })]);
+  r.answers = [{ same: false, ids: ['a', 'b'] }, { same: true, ids: ['c', 'd'] }, { same: false, ids: ['e', 'f'], by: 'AB' }];
+  const ai = buildReport(r, []).files['ai-use.md'];
+  assert.match(ai, /Duplicate questions answered by a person: AB: 1\n/);
+  assert.match(ai, /answered in the session, by whom was not recorded: 2\n/);
+  assert.doesNotMatch(ai, /who is not recorded/);
 });

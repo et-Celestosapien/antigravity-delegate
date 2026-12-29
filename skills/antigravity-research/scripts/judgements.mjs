@@ -449,7 +449,39 @@ export function biasState(review, outcome) {
       else if (design.kind) why = `not drafted: ${misfit(design.kind, review, outcome)}`;
     } else if (!fits) why = misfit(design.value, review, outcome, true);
     else why ||= design.why;
-    return { ...trial, ...state, entry, why };
+    return { ...trial, ...state, entry, why, design: design.value };
+  });
+}
+
+// The command that drafts or confirms one trial's risk of bias: the confirmed design decides the tool; null when neither fits.
+export function biasCommand(review, outcome, trial) {
+  if (trial.design && !toolFor(trial.design)) return null;
+  const read = review.judgements?.design?.[trial.key]?.kind;
+  const tool = (trial.design && toolFor(trial.design)) || trial.entry?.tool || (read && toolFor(read)) || 'rob2|robins-i';
+  return `${command(review, tool, outcome)}${tool === 'robins-i' && !confounders(review).length ? ' --confounders "<a>; <b>"' : ''}`;
+}
+
+// What report refuses on: one line a command, with the trials it is for.
+export function openSummary(review) {
+  if (!trialsOf(review).length) return [];
+  const then = ' --reviewer <initials>, then systematic confirm';
+  const outcomes = outcomesOf(review);
+  if (!outcomes.length) return [`risk of bias: not assessed for any outcome; run systematic bias ${review.topic} --tool rob2|robins-i --outcome "<outcome>"${then}`];
+  return outcomes.flatMap((outcome) => {
+    const found = bodies(review, outcome);
+    if (found.waiting.length) {
+      const lines = Object.entries(Object.groupBy(found.waiting, (t) => biasCommand(review, outcome, t) ?? '')).map(([run, trials]) => {
+        // The command closes the line, so a reason does not repeat it.
+        const why = (t) => (run ? t.why.replace(/^not drafted:.*/, 'not drafted').replace(/(: |, then )run systematic .*/, '') : t.why);
+        const list = Object.entries(Object.groupBy(trials, why)).map(([reason, ts]) => `${reason}: ${ts.map((t) => t.label).join(', ')}`).join('; ');
+        return `risk of bias, "${outcome}": ${list}${run && `; run ${run}${then}`}`;
+      });
+      return [...lines, `GRADE, "${outcome}": after that risk of bias`];
+    }
+    return found.bodies.filter((b) => b.trials.length).flatMap((body) => {
+      const { why } = gradeJudged(review, outcome, body);
+      return why ? [`GRADE, "${outcome}", ${body.design}: ${why}; run systematic grade ${review.topic} --outcome "${outcome}"${then}`] : [];
+    });
   });
 }
 

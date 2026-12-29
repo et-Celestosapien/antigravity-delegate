@@ -69,6 +69,7 @@ systematic dedupe <topic> --merge <idA>,<idB>
 systematic dedupe <topic> --keep-both <idA>,<idB>
 systematic dedupe <topic> --keep-both <group>
 ```
+Add `--reviewer <initials>` with the initials of the person who answered, never yours; without it the report says by whom was not recorded.
 
 ## 4. Screening, pass 1: title and abstract
 **Suggestions** (optional help, never decisions). Tell the user before they rely on them: in two tests against published reviews Gemini and Claude together left out 3 of 30 eligible trials, always both the same ones. So nobody may skip a record because both say exclude, and AI never stands in for the second reviewer.
@@ -108,7 +109,7 @@ A reviewer who wants their answers back out: `systematic withdraw <topic> --pass
 ```
 research fetch <topic>
 ```
-Only open-access text can be downloaded. Give the user the links for the rest and ask for PDFs:
+Only open-access text can be downloaded. For records from PubMed or an export, `fetch` first asks Europe PMC, by PubMed ID, PMC ID or DOI, which are open; until then `research list` does not flag them `open access`, so promise no number of downloads before `fetch`. Records under `failed` because Europe PMC did not answer are not known to be closed: run `fetch` again before asking for PDFs. Give the user the links for the rest and ask for PDFs:
 ```
 research fetch <topic> --paper <id> --file <paper.pdf>
 ```
@@ -131,6 +132,8 @@ research verify <topic>
 Then read the passages as SKILL.md step 7 says, correct `extract/<id>.json` with exact quotes, and `verify`. These values are checked by script against the paper, not by a person: say so.
 
 ## 8. Risk of bias
+Before the first draft tell the user: once one outcome is assessed, `report` wants confirmed risk of bias for **every** named outcome, and then GRADE for each. And the name "systematic review" needs risk of bias confirmed for every included study on at least one named outcome.
+
 RoB 2 for randomised trials, ROBINS-I for other studies. Questions in our words and links to the official tools: `references/rob2.md`, `references/robins-i.md`. Once for each outcome and tool:
 ```
 systematic bias <topic> --tool rob2 --outcome "<outcome>" --reviewer <initials>
@@ -158,7 +161,7 @@ Reviewers judge each factor (levels down or up) and then `overall`. Factors in o
 ```
 systematic report <topic>
 ```
-It refuses while anything waits for a person and names it. It writes `prisma.svg` (flow diagram), `prisma.csv`, `checklist.md`, `searches.md`, `data.csv` and `ai-use.md`; counts come only from recorded decisions. Earlier files become `previous-<name>`. `called` says whether it may be called a systematic review.
+It refuses while anything waits for a person and names it, one line for each command to run. It writes `prisma.svg` (flow diagram), `prisma.csv`, `checklist.md`, `searches.md`, `data.csv` and `ai-use.md`; counts come only from recorded decisions. Earlier files become `previous-<name>`. `called` says whether it may be called a systematic review: it needs a stored protocol, at least two databases, and, when any study is included, risk of bias confirmed for every included study on at least one named outcome. Otherwise it is an evidence review and names what is missing.
 
 Tell the user:
 - `data.csv`: **every number column (events, total, mean, sd, effect, interval) is empty on purpose.** The user fills them in from the finding and quote beside each row, checked against the paper, then analyses in RevMan or R. Empty means "not filled in", not "not reported".

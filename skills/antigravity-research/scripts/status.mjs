@@ -1,7 +1,7 @@
 // Where a systematic review stands. Reads only: no model, no network, nothing written.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { bodies, biasState, confounders, gradeJudged, outcomesOf, toolFor, trialsOf } from './judgements.mjs';
+import { bodies, biasCommand, biasState, gradeJudged, outcomesOf, trialsOf } from './judgements.mjs';
 import { buildReport, databaseKey, kindOf, waiting, wantedAt } from './prisma.mjs';
 import { gather, load, stillOpen } from './research.mjs';
 import { GEMINI, agree, atPass } from './sheets.mjs';
@@ -117,10 +117,7 @@ function judgementStep(review, kind) {
     if (kind === 'bias') {
       for (const trial of biasState(review, outcome)) {
         if (!trial.why) { confirmed++; if (trial.by.length === 1) single.push(`"${outcome}", ${trial.label} (${trial.by[0]})`); continue; }
-        const design = review.judgements?.design?.[trial.key]?.kind;
-        const tool = trial.entry?.tool ?? (design && toolFor(design)) ?? 'rob2|robins-i';
-        const needs = tool === 'robins-i' && !confounders(review).length ? ' --confounders "<a>; <b>"' : '';
-        wait(`"${outcome}", ${trial.label}`, trial.why, `systematic bias ${t} --tool ${tool} --outcome "${outcome}"${needs}`);
+        wait(`"${outcome}", ${trial.label}`, trial.why, biasCommand(review, outcome, trial) ?? `systematic bias ${t} --tool rob2|robins-i --outcome "${outcome}"`);
       }
     } else {
       const found = bodies(review, outcome);
@@ -151,7 +148,7 @@ export function status(topic) {
   const t = review.topic;
   const steps = [
     {
-      step: 'protocol', done: versions.length ? `stored ${versions[0].date}, ${versions.length - 1} amendment(s)${versions[0].afterScreening ? '; stored after screening had begun' : ''}` : 'none stored',
+      step: 'protocol', done: versions.length ? `stored ${versions[0].date}, ${versions.length - 1} amendment(s)${versions[0].afterScreening ? '; stored after screening had begun' : versions[0].afterSuggestions ? '; stored after AI suggestions for screening' : ''}` : 'none stored',
       waiting: versions.length ? [] : [{ who: 'Claude and the user', what: 'write the protocol; the user approves and registers it', run: `systematic protocol ${t} --file <protocol.md>` }],
     },
     {

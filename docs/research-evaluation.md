@@ -153,3 +153,17 @@ Gemini gave no answer for 4 records in this run; none is an included trial.
 **A flaw of this run:** the Claude screener reported that a memory plugin had shown it the number of the published review. It said it did not open or use it; that cannot be checked.
 
 **Both tests together:** 27 of 30 trials kept, 3 missed, each by both AIs at once. A second AI added no trial that the first had missed. Claude and Gemini are not two independent reviewers, and their suggestions must not decide what people do not look at.
+
+## Later steps, tried for real (30 December 2026)
+
+The steps after screening were run once on a published review (PMC11945481, BCG vaccination against COVID-19). **This tested the tool, not a review: the published review's decisions were typed into the sheets by script, and no person judged anything.** One outcome was assessed, COVID-19 infection.
+
+**PRISMA numbers: right**, checked by an own count. 468 records in, 458 excluded, 10 sought, 2 not retrieved, 8 included. One of the published trials was not among the 468, a miss of the search.
+
+**RoB 2 drafts:** equal to the review in **25 of 40** domains. In every difference the tool was stricter, often because the protocol and supplements are not in the text it reads. A person must check each draft.
+
+**Two serious defects found, both fixed since:**
+- Open full text was never downloaded for records found through PubMed or imports, so they were read as abstracts.
+- A report with no risk of bias at all could be called a systematic review.
+
+**Not tried:** ROBINS-I, GRADE, and the outcome hospitalisation.

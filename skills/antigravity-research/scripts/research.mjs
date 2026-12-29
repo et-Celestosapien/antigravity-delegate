@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-d
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { findDuplicates, goesOn, keepOwn, repool } from './duplicates.mjs';
-import { confirm, fullText, linked, search } from './europepmc.mjs';
+import { confirm, fullText, linked, search, openText } from './europepmc.mjs';
 import { openJudgements } from './judgements.mjs';
 import { notSystematic } from './prisma.mjs';
 import { buildTables, checkSummary, claims, included, live, uncited } from './tables.mjs';
@@ -121,9 +121,11 @@ function start(topic, o) {
 }
 
 export const screeningBegan = (review) => Object.values(review.records).some((r) => r.human || r.claude || r.suggestion || r.fullSuggestion);
+// People have begun once one judged or was handed a sheet; a model's suggestions alone are said as such.
+export const peopleBegan = (review) => Object.values(review.records).some((r) => r.human) || readdirSync(folder(review.topic)).some((f) => /^screening-pass[12]-.*\.csv$/.test(f));
 // A systematic review screens only against a stored protocol.
 export function protocolFirst(review) {
-  if (!review.protocol) fail(`no protocol is stored yet: write it with the user, then run systematic protocol ${review.topic} --file <protocol.md>${screeningBegan(review) ? ' (screening has already begun: decisions are kept, and it is recorded as stored after screening had begun)' : ''}`);
+  if (!review.protocol) fail(`no protocol is stored yet: write it with the user, then run systematic protocol ${review.topic} --file <protocol.md>${peopleBegan(review) ? ' (screening has already begun: decisions are kept, and it is recorded as stored after screening had begun)' : screeningBegan(review) ? ' (AI suggestions already exist: they are kept, and it is recorded as stored after them)' : ''}`);
 }
 
 // PRISMA counts by source.
@@ -205,7 +207,11 @@ function typeOf({ pubTypes, title }) {
   if (/review/i.test(types) || /systematic review/i.test(title)) return 'REVIEW';
   return /(?<!non[- ]?)randomi[sz]ed/i.test(title) ? 'RCT' : '';
 }
-const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
+// The PMC id of the open full text: '' when there is none, undefined when Europe PMC was not yet asked about these identifiers.
+const identifiers = (r) => [r.pmid, r.pmcid, r.doi].map((x) => x ?? '').join(' ');
+const openPmcid = (r) => (r.openAccess ? r.pmcid : r.open?.ids === identifiers(r) ? r.open.pmcid : undefined);
+
+const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', openPmcid(r) && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
 // A registry entry and an imported record have no page at Europe PMC.
 export function linkOf({ id, doi }) {
   if (doi) return `https://doi.org/${doi}`;
@@ -290,7 +296,7 @@ export function stillOpen(review) {
   const unseen = [...new Set(review.searches.flatMap((s) => s.also_seen ?? []))].filter((name) => !text.includes(name.toLowerCase()));
   const duplicates = unsettled(review);
   return {
-    undecided: records.filter((r) => r.status === 'candidate').length,
+    undecided: records.filter((r) => r.status === 'candidate' && !r.notRetrieved).length,
     ...(duplicates ? { duplicates } : {}),
     ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_REST } : {}),
     ...(unseen.length ? { alsoSeenNotFound: unseen } : {}),
@@ -443,22 +449,39 @@ async function fetchPapers(topic, o) {
     done[r.text].push(r.text === 'abstract' || r.text === 'none' ? { id: r.id, link } : r.id);
     if (r.imageTables) done.missingTables.push({ id: r.id, link, imageTables: r.imageTables });
   };
+  const has = (r) => r.notRetrieved || ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r)));
+  // Only a systematic review holds records from other databases (they name their source): Europe PMC is asked which are open.
+  const unknown = live(review).filter((r) => wanted(r) && !has(r) && r.text !== 'pdf' && r.source && openPmcid(r) === undefined);
+  const unanswered = new Map();
+  for (let i = 0; i < unknown.length; i += 50) {
+    const batch = unknown.slice(i, i + 50);
+    try {
+      const open = await openText(batch);
+      update(topic, (now) => { for (const r of batch) now.records[r.id].open = { ids: identifiers(r), pmcid: open.get(r.id) }; });
+    } catch (error) { for (const r of batch) unanswered.set(r.id, `Europe PMC did not answer, so whether its text is open is not known: run fetch again: ${error.message}`); }
+  }
   for (const r of live(load(topic)).filter(wanted)) {
     const link = linkOf(r);
-    if (r.notRetrieved) { report(r, link); continue; }
-    if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { report(r, link); continue; }
+    if (has(r)) { report(r, link); continue; }
     if (r.text === 'pdf') { done.failed.push({ id: r.id, error: 'supplied file is missing, give it again' }); continue; }
+    if (unanswered.has(r.id)) { done.failed.push({ id: r.id, error: unanswered.get(r.id) }); continue; }
     let full = null;
-    if (r.openAccess) {
+    const pmcid = openPmcid(r);
+    if (pmcid) {
       try {
-        full = article(await fullText(r.pmcid));
+        full = article(await fullText(pmcid));
       } catch (error) { done.failed.push({ id: r.id, error: `run fetch again: ${error.message}` }); continue; }
     }
     report(update(topic, (now) => {
       const paper = now.records[r.id];
       if (paper.text !== 'pdf') { // a file attached meanwhile wins
         Object.assign(paper, { text: full ? 'full' : paper.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
-        if (paper.text !== 'none') writeFileSync(file(paper), full?.text ?? `${paper.title}\n${paper.abstract}`);
+        if (paper.text !== 'none') {
+          const content = full?.text ?? `${paper.title}\n${paper.abstract}`;
+          // A form made from the earlier text would count as finished.
+          if (existsSync(file(paper)) && readFileSync(file(paper), 'utf8') !== content) rmSync(formFile(topic, paper.id), { force: true });
+          writeFileSync(file(paper), content);
+        }
       }
       return paper;
     }), link);
