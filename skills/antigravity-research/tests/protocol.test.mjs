@@ -1,0 +1,205 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseCsv } from '../scripts/sheets.mjs';
+import { toCsv } from '../scripts/tables.mjs';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+const paper = (n, title) => ['TY  - JOUR', `TI  - ${title}`, 'AU  - Smith, J.', 'PY  - 2022', `PM  - ${n}`, `AB  - Abstract ${n}.`, 'ER  - ', ''].join('\n');
+const PAPERS = paper(1, 'Zinc for colds in adults') + paper(2, 'Statins after stroke');
+
+function sandbox(t) {
+  const root = mkdtempSync(join(tmpdir(), 'protocol-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const env = {
+    ...process.env, AGY_CMD: JSON.stringify([process.execPath, here('fake-agy.mjs')]), AGY_DELEGATE_HOME: join(root, 'home'),
+    AGY_MODELS_SOURCE: here('../../antigravity-delegate/tests/catalog.json'), FAKE_LOG: join(root, 'agy.log'), FAKE_REPLIES: join(root, 'replies.json'),
+    EPMC_BASE: 'http://127.0.0.1:9', PUBMED_BASE: 'http://127.0.0.1:9', CTGOV_BASE: 'http://127.0.0.1:9',
+  };
+  const script = (name) => (...args) => new Promise((done) => execFile(process.execPath, [here(`../scripts/${name}.mjs`), ...args], { cwd: root, encoding: 'utf8', env }, (error, out, err) => {
+    let json; try { json = JSON.parse(out); } catch { /* text or an error */ }
+    done({ code: error?.code ?? 0, out, err, json });
+  }));
+  const file = (name, content) => { writeFileSync(join(root, name), content); return name; };
+  const dir = join(root, 'research', 'a');
+  const research = script('research'); const systematic = script('systematic');
+  const raw = () => readFileSync(join(dir, 'review.json'), 'utf8');
+  const state = () => JSON.parse(raw());
+  file('replies.json', '{}');
+  const ok = async (running) => { const r = await running; assert.equal(r.code, 0, r.err); return r; };
+  const start = async () => ok(research('start', 'a', '--anywhere', '--systematic', '--question', file('q.json', '{}')));
+  const load = (database = 'PubMed', ris = PAPERS) => ok(systematic('import', 'a', '--file', file(`${database}.ris`, ris), '--database', database, '--query', 'q', '--date', '2026-12-20'));
+  const protocol = (text = 'Question: zinc.\nDatabases: two.\n') => ok(systematic('protocol', 'a', '--file', file('p.md', text)));
+  const status = async () => (await ok(systematic('status', 'a'))).json;
+  // One person's sheet, filled and read in.
+  const judge = async (pass, who, decision, reason = '') => {
+    const made = (await ok(systematic('sheet', 'a', '--pass', String(pass), '--reviewer', who, '--new'))).json;
+    const rows = parseCsv(readFileSync(join(root, made.sheet)));
+    for (const row of rows.slice(1)) { row[rows[0].indexOf('decision')] = decision; row[rows[0].indexOf('reason')] = reason; }
+    return ok(systematic('collect', 'a', '--pass', String(pass), '--reviewer', who, '--file', file(`${who}${pass}-filled.csv`, toCsv(rows))));
+  };
+  return { root, dir, research, systematic, file, raw, state, ok, start, load, protocol, status, judge };
+}
+const step = (status, name) => status.steps.find((s) => s.step === name);
+const runs = (status, name) => step(status, name).waiting.map((w) => w.run).join('\n');
+
+test('protocol: stored with date and hash, never twice; amend keeps every version with reason and diff', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  for (const [args, pattern] of [[[], /--file/], [['--file', s.file('p.docx', 'x')], /\.md or \.txt/], [['--file', s.file('empty.md', ' \n')], /empty/]]) {
+    const r = await s.systematic('protocol', 'a', ...args);
+    assert.equal(r.code, 1);
+    assert.match(r.err, pattern);
+  }
+  assert.match((await s.systematic('amend', 'a', '--file', s.file('p.md', 'x'), '--reason', 'y')).err, /no protocol.*systematic protocol a/);
+  await s.protocol('Question: zinc.\nAdults only.\nDatabases: two.\n');
+  const [first] = s.state().protocol.versions;
+  assert.equal(first.sha256, createHash('sha256').update('Question: zinc.\nAdults only.\nDatabases: two.\n').digest('hex'));
+  assert.match(first.date, /^\d{4}-\d\d-\d\d$/);
+  assert.ok(!first.afterScreening);
+  assert.match((await s.systematic('protocol', 'a', '--file', 'p.md')).err, /already stored.*systematic amend a/);
+  assert.match((await s.systematic('amend', 'a', '--file', 'p.md', '--reason', 'r')).err, /same as/);
+  s.file('p2.md', 'Question: zinc.\nAll ages.\nDatabases: two.\n');
+  assert.match((await s.systematic('amend', 'a', '--file', 'p2.md')).err, /--reason/);
+  await s.ok(s.systematic('amend', 'a', '--file', 'p2.md', '--reason', 'children too'));
+  await s.load();
+  await s.judge(1, 'AB', 'exclude');
+  s.file('p3.md', 'Question: zinc.\nAll ages.\nDatabases: three.\n');
+  const late = await s.ok(s.systematic('amend', 'a', '--file', 'p3.md', '--reason', 'Embase added'));
+  assert.equal(late.json.afterScreening, true);
+  const versions = s.state().protocol.versions;
+  assert.deepEqual(versions.map((v) => [v.file, v.reason, !!v.afterScreening]), [['protocol-1.md', undefined, false], ['protocol-2.md', 'children too', false], ['protocol-3.md', 'Embase added', true]]);
+  assert.equal(readFileSync(join(s.dir, 'protocol-1.md'), 'utf8'), 'Question: zinc.\nAdults only.\nDatabases: two.\n');
+  assert.equal(readFileSync(join(s.dir, 'protocol-2.diff'), 'utf8'), '- line 2: Adults only.\n+ line 2: All ages.\n');
+  // A stored copy edited in place is not silently built on.
+  writeFileSync(join(s.dir, 'protocol-3.md'), 'edited');
+  assert.match((await s.systematic('amend', 'a', '--file', 'p2.md', '--reason', 'r')).err, /protocol-3\.md was changed/);
+});
+
+test('no protocol: suggestions, sheets and collect are refused; decisions already there are kept and the report says late', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.load();
+  const ids = Object.keys(s.state().records);
+  const decisions = s.file('c.json', JSON.stringify([{ id: ids[0], verdict: 'include', reason: 'x' }]));
+  const attempts = () => [s.research('suggest', 'a'), s.systematic('suggest', 'a', '--pass', '1', '--by', 'claude', '--decisions', decisions),
+    s.systematic('sheet', 'a', '--pass', '1', '--reviewer', 'AB'), s.systematic('collect', 'a', '--pass', '1', '--reviewer', 'AB', '--file', s.file('x.csv', 'id'))];
+  const before = s.raw();
+  for (const r of await Promise.all(attempts())) {
+    assert.equal(r.code, 1);
+    assert.match(r.err, /systematic protocol a --file/);
+  }
+  assert.equal(s.raw(), before);
+  assert.match((await s.research('screen', 'a', '--decisions', decisions)).err, /only people decide.*systematic sheet a/);
+  // As an older review holds it: people judged before this version knew of protocols.
+  const review = s.state();
+  review.records[ids[0]].human = { 1: { AB: { verdict: 'exclude', reason: '' } } };
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+  assert.match((await s.systematic('sheet', 'a', '--pass', '1', '--reviewer', 'AB')).err, /after screening had begun|already begun/);
+  const stored = await s.protocol();
+  assert.equal(stored.json.afterScreening, true);
+  assert.equal(s.state().records[ids[0]].human[1].AB.verdict, 'exclude');
+  await s.judge(1, 'AB', 'exclude');
+  await s.ok(s.systematic('agree', 'a', '--pass', '1'));
+  s.file('p2.md', 'changed');
+  await s.ok(s.systematic('amend', 'a', '--file', 'p2.md', '--reason', 'a | reason'));
+  await s.ok(s.systematic('report', 'a'));
+  const read = (name) => readFileSync(join(s.dir, name), 'utf8');
+  for (const name of ['checklist.md', 'ai-use.md']) assert.match(read(name), /protocol was stored after screening had begun/i, name);
+  assert.match(read('prisma.svg').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), /after screening had begun/);
+  assert.match(read('checklist.md'), /\| 24c \|.*list below/);
+  assert.match(read('checklist.md'), /protocol-2\.md.*after screening began.*a \\\| reason/);
+});
+
+test('status: every stage, without a model and without a change, and it agrees with report', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  const same = async () => {
+    const before = s.raw();
+    const now = await s.status();
+    assert.equal(s.raw(), before);
+    assert.ok(!existsSync(join(s.root, 'agy.log')), 'a model was called');
+    const report = await s.systematic('report', 'a');
+    assert.equal(now.report.ready, report.code === 0, report.err);
+    if (report.code) assert.ok(report.err.includes(now.report.refusedBecause), report.err);
+    return now;
+  };
+  let now = await same();
+  assert.equal(now.step, 'protocol');
+  assert.match(runs(now, 'protocol'), /systematic protocol a --file/);
+  await s.protocol();
+  now = await same();
+  assert.equal(now.step, 'search');
+  assert.match(runs(now, 'search'), /systematic import a/);
+  await s.load();
+  // Another database holds one of them again: a certain duplicate, not yet merged.
+  await s.load('Embase', paper(1, 'Zinc for colds in adults').replace('PM  - 1', 'ID  - e1'));
+  now = await same();
+  assert.equal(now.step, 'duplicates');
+  assert.match(runs(now, 'duplicates'), /systematic dedupe a/);
+  await s.ok(s.systematic('dedupe', 'a'));
+  now = await same();
+  assert.equal(now.step, 'screening pass 1');
+  assert.match(runs(now, 'screening pass 1'), /systematic sheet a --pass 1 --reviewer <initials>/);
+  assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.optional && /research suggest a/.test(w.run)));
+  await s.judge(1, 'AB', 'include');
+  now = await same();
+  assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.optional && /second reviewer/.test(w.who)));
+  await s.judge(1, 'CD', 'exclude');
+  now = await same();
+  assert.match(runs(now, 'screening pass 1'), /systematic agree a --pass 1/);
+  const made = (await s.ok(s.systematic('agree', 'a', '--pass', '1'))).json;
+  const rows = parseCsv(readFileSync(join(s.root, made.sheet)));
+  for (const row of rows.slice(1)) { row[rows[0].indexOf('decision')] = 'include'; row[rows[0].indexOf('by')] = 'AB CD'; }
+  await s.ok(s.systematic('agree', 'a', '--pass', '1', '--file', s.file('settled.csv', toCsv(rows))));
+  now = await same();
+  assert.equal(now.step, 'full texts');
+  assert.match(runs(now, 'full texts'), /research fetch a/);
+  await s.ok(s.research('fetch', 'a'));
+  // No model may be called from here on either; fetch calls none.
+  now = await same();
+  assert.equal(now.step, 'screening pass 2');
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  now = await same();
+  assert.equal(now.step, 'extraction');
+  assert.match(runs(now, 'extraction'), /research extract a/);
+  assert.match(runs(now, 'risk of bias'), /systematic bias a --tool rob2\|robins-i --outcome "<outcome>"/);
+  assert.equal(now.report.ready, true);
+  // A search run after screening: the new record is undecided and each reviewer is named.
+  await s.load('CENTRAL', paper(3, 'Aspirin in pregnancy'));
+  now = await same();
+  assert.equal(now.step, 'screening pass 1');
+  const who = step(now, 'screening pass 1').waiting.filter((w) => !w.optional).map((w) => w.who);
+  assert.deepEqual(who, ['AB', 'CD']);
+  assert.match(runs(now, 'screening pass 1'), /--reviewer AB --new/);
+  assert.equal(now.report.ready, false);
+});
+
+test('status: drafts waiting for Claude or for a person', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  const review = s.state();
+  review.protocol = { versions: [{ file: 'protocol-1.md', date: '2026-12-01' }] };
+  review.question = { outcomes: ['cure'] };
+  const agreed = { verdict: 'include', reason: '', by: 'AB + CD' };
+  const human = { AB: { verdict: 'include', reason: '' }, CD: { verdict: 'include', reason: '' } };
+  review.records = { R1: { id: 'R1', title: 'Zinc', authors: 'A', year: '2020', journal: '', abstract: '', trialIds: [], pubTypes: [], group: '', text: 'abstract', status: 'included', sources: [{ name: 'PubMed', id: '1' }], human: { 1: human, 2: human }, agreed: { 1: agreed, 2: agreed } } };
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+  let now = await s.status();
+  assert.match(runs(now, 'risk of bias'), /systematic bias a --tool rob2\|robins-i --outcome "cure" --reviewer <initials>/);
+  assert.equal(step(now, 'risk of bias').waiting[0].who, 'Claude');
+  assert.equal(now.report.ready, true);
+  // A draft nobody has confirmed stops the report, and a person is named.
+  review.judgements = { bias: { 'cure|r1': { tool: 'rob2', outcome: 'cure', trial: 'R1', basis: {}, flags: [], results: [], answers: {}, computed: {} } } };
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+  now = await s.status();
+  assert.equal(now.report.ready, false);
+  assert.match(now.report.refusedBecause, /judgements wait for a person/);
+  assert.ok(step(now, 'risk of bias').waiting.length);
+});

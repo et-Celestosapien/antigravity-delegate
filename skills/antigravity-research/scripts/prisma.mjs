@@ -13,46 +13,52 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 // ---- nothing is counted while anything waits for a person
 
-function settled(review) {
-  const problems = [];
+// The records a verdict is wanted for: a report nobody could get needs none at pass 2.
+export const wantedAt = (review, pass) => atPass(review, pass).filter((r) => pass === 1 || (!r.retracted && r.text !== 'none'));
+
+// Everything that waits for a person, in the order report meets it. The report refuses on the first; status lists all.
+export function* waiting(review) {
   const t = review.topic;
   const { certain, uncertain, large = [] } = findDuplicates(Object.values(review.records), review);
   if (certain.length || uncertain.length || large.length) {
-    fail(`duplicates are open, run systematic dedupe ${t} and answer them: ${some([...certain.map(([a, b]) => `${a}, ${b}`), ...uncertain.map(([a, b]) => `${a}, ${b}`), ...large.map((g) => g.group)])}`);
+    yield { step: 'duplicates', text: `duplicates are open, run systematic dedupe ${t} and answer them: ${some([...certain.map(([a, b]) => `${a}, ${b}`), ...uncertain.map(([a, b]) => `${a}, ${b}`), ...large.map((g) => g.group)])}` };
   }
-  if (!live(review).length) fail('no records yet: search first');
+  if (!live(review).length) yield { step: 'search', text: 'no records yet: search first' };
   // Agreement is worked out afresh on a copy: what is stored must be what agree would settle today.
   for (const pass of [1, 2]) {
-    const records = atPass(review, pass).filter((r) => pass === 1 || !r.retracted);
-    // A report nobody could get needs no verdict at pass 2.
-    const wanted = records.filter((r) => pass === 1 || r.text !== 'none');
-    const bad = records.filter((r) => pass === 2 && r.text === 'none' && r.status === 'included').map((r) => r.id);
-    if (bad.length) fail(`included at pass 2 with no text at all: attach it (research fetch ${t} --paper <id> --file <pdf>) or exclude it: ${some(bad)}`);
+    const step = `screening pass ${pass}`;
+    const wanted = wantedAt(review, pass);
+    const bad = atPass(review, pass).filter((r) => pass === 2 && !r.retracted && r.text === 'none' && r.status === 'included').map((r) => r.id);
+    if (bad.length) yield { step, text: `included at pass 2 with no text at all: attach it (research fetch ${t} --paper <id> --file <pdf>) or exclude it: ${some(bad)}` };
     if (!wanted.length) continue;
     const judged = (r) => Object.keys(r.human?.[pass] ?? {}).length;
     const unjudged = wanted.filter((r) => !judged(r)).map((r) => r.id);
-    if (unjudged.length) fail(`undecided at pass ${pass} (systematic sheet ${t} --pass ${pass} --reviewer <initials> --new, collect, then agree): ${some(unjudged)}`);
+    if (unjudged.length) { yield { step, text: `undecided at pass ${pass} (systematic sheet ${t} --pass ${pass} --reviewer <initials> --new, collect, then agree): ${some(unjudged)}` }; continue; }
     const copy = structuredClone(review);
     const { reply } = agree(copy, pass);
     const open = wanted.filter((r) => !copy.records[r.id].agreed?.[pass]?.verdict).map((r) => r.id);
-    if (open.length) fail(`open at pass ${pass}: judged by fewer reviewers (systematic sheet ${t} --pass ${pass} --reviewer <initials> --new, then collect) or in disagreement (systematic agree ${t} --pass ${pass}, then --file): ${some(open)}`);
+    if (open.length) { yield { step, text: `open at pass ${pass}: judged by fewer reviewers (systematic sheet ${t} --pass ${pass} --reviewer <initials> --new, then collect) or in disagreement (systematic agree ${t} --pass ${pass}, then --file): ${some(open)}` }; continue; }
     const stale = wanted.filter((r) => r.agreed?.[pass]?.verdict !== copy.records[r.id].agreed[pass].verdict).map((r) => r.id);
-    if (stale.length) fail(`the agreement of pass ${pass} is not up to date, run systematic agree ${t} --pass ${pass}: ${some(stale)}`);
+    if (stale.length) { yield { step, text: `the agreement of pass ${pass} is not up to date, run systematic agree ${t} --pass ${pass}: ${some(stale)}` }; continue; }
     if (pass === 2) {
       // Reasons at full text are published, so they too are those of today.
       const excluded = wanted.filter((r) => r.agreed[2].verdict === 'exclude');
       const reworded = excluded.filter((r) => r.agreed[2].reason !== copy.records[r.id].agreed[2].reason).map((r) => r.id);
-      if (reworded.length) fail(`the agreement of pass 2 is not up to date, a reason changed: run systematic agree ${t} --pass 2: ${some(reworded)}`);
+      if (reworded.length) yield { step, text: `the agreement of pass 2 is not up to date, a reason changed: run systematic agree ${t} --pass 2: ${some(reworded)}` };
       // agree keeps an agreement of two while a further reviewer has judged only some records.
       const typed = (r) => [...new Set(r.agreed[2].by.split(' + ').map((w) => r.human?.[2]?.[w]?.reason).filter(Boolean))].join('; ');
       const held = excluded.filter((r) => !r.agreed[2].settled && typed(r) !== r.agreed[2].reason).map((r) => r.id);
-      if (held.length) fail(`a reason changed since it was agreed, and agree keeps the old one until every reviewer has judged it (systematic sheet ${t} --pass 2 --reviewer <initials> --new, collect, then agree): ${some(held)}`);
+      if (held.length) yield { step, text: `a reason changed since it was agreed, and agree keeps the old one until every reviewer has judged it (systematic sheet ${t} --pass 2 --reviewer <initials> --new, collect, then agree): ${some(held)}` };
       const split = (reply.differentTrialNames?.ids ?? []).filter((id) => review.records[id].status === 'included');
-      if (split.length) fail(`the reviewers name different trials, settle them (systematic agree ${t} --pass 2, then --file): ${some(split)}`);
+      if (split.length) yield { step, text: `the reviewers name different trials, settle them (systematic agree ${t} --pass 2, then --file): ${some(split)}` };
       const unfetched = wanted.filter((r) => !r.text && r.agreed[2].verdict === 'include').map((r) => r.id);
-      if (unfetched.length) fail(`included but never fetched, run research fetch ${t}: ${some(unfetched)}`);
+      if (unfetched.length) yield { step: 'full texts', text: `included but never fetched, run research fetch ${t}: ${some(unfetched)}` };
     }
   }
+}
+
+function settled(review) {
+  for (const { text } of waiting(review)) fail(text);
 }
 
 // ---- the counts
@@ -62,7 +68,7 @@ const REGISTER = /clinicaltrials\.gov|\bct\.gov\b|trials? ?regist|regist\w* of (
 const OTHER = /web[- ]?search|^websites?$|\binternet\b|google|(citation|reference)s?([- ]?lists?)?[- ]?(search|chas|check|track|screen)|^reference lists?$|snowball|(hand|manual)[- ]?search|gr[ae]y lit|contact|(check|search|screen)\w* (of )?(the )?(reference|bibliograph)/i;
 export const kindOf = (name) => (/cochrane|\bcentral\b/i.test(name) ? 'database' : OTHER.test(name) ? 'other' : REGISTER.test(name) ? 'register' : 'database');
 // One database under its several names and platforms; Europe PMC and PubMed hold MEDLINE.
-function databaseKey(name) {
+export function databaseKey(name) {
   const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest|com|core collection)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   return /europe ?pmc|pubmed|medline/.test(bare) ? 'medline' : bare || name.toLowerCase();
 }
@@ -161,6 +167,8 @@ function standingOf(review) {
   }).join(' ');
   return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single };
 }
+// A protocol stored after anyone, person or model, had begun to screen is said to be late wherever the review is described.
+const lateNote = (review) => (review.protocol?.versions?.[0].afterScreening ? 'The protocol was stored after screening had begun.' : '');
 const notCalled = (standing) => (standing.missing.length ? `This is called an evidence review because ${standing.missing.join(' and ')}.` : '');
 
 // Searches whose last run took fewer records than it found.
@@ -280,8 +288,9 @@ function searchesMd(review, standing) {
 }
 
 // Where each checklist item is answered. Only what a file here really shows; everything else is the authors' to write.
-function answered(assessed, extracted) {
+function answered(assessed, extracted, versions) {
   return {
+    ...(versions.length ? { '24b': `${versions.at(-1).file}; checklist.md, list below`, '24c': 'checklist.md, list below' } : {}),
     6: 'searches.md', 7: 'searches.md', 8: 'ai-use.md (add whether the reviewers worked independently)', ...(extracted ? { 9: 'ai-use.md (add contact with investigators and independence)' } : {}),
     ...(assessed ? { 11: 'ai-use.md (add the independence of the assessors)' } : {}),
     '16a': 'prisma.svg, prisma.csv', '16b': 'checklist.md, list below',
@@ -289,16 +298,19 @@ function answered(assessed, extracted) {
 }
 function checklistMd(review, standing, assessed, extracted) {
   const items = readFileSync(new URL('../references/prisma-checklist.md', import.meta.url), 'utf8').split(/\r?\n/).filter((l) => /^\| \d/.test(l)).map((l) => l.split('|').map((c) => c.trim()).slice(1, 4));
-  const where = answered(assessed, extracted);
+  const versions = review.protocol?.versions ?? [];
+  const where = answered(assessed, extracted, versions);
   const note = (item) => (item === '1' && standing.missing.length ? ` (not met: ${standing.missing.join(' and ')})` : item === '8' && standing.single ? ` (${standing.single})` : '');
   const excluded = live(review).filter((r) => goesOn(r) && box(r)[0] !== 'included');
   return ['# PRISMA 2020 checklist', '', 'Items: Page MJ et al. BMJ 2021;372:n71, CC BY 4.0, wording shortened (https://doi.org/10.1136/bmj.n71).', '',
-    ...[notCalled(standing), standing.single, cutNote(review), assessed ? '' : 'Risk of bias and certainty were not assessed.'].filter(Boolean).flatMap((s) => [s, '']),
+    ...[notCalled(standing), lateNote(review), standing.single, cutNote(review), assessed ? '' : 'Risk of bias and certainty were not assessed.'].filter(Boolean).flatMap((s) => [s, '']),
     '"Answered by" names the file that holds the material; the authors still check it and put it in the report. Edit a copy of this file: the next report run replaces it.', '',
     '| Item | Section | What to report | Answered by |', '|---|---|---|---|',
     ...items.map(([item, section, what]) => `| ${item} | ${section} | ${what} | ${where[item] ?? 'to be written by the authors'}${note(item)} |`), '',
     '## Item 16b: reports sought and not included', '',
-    ...(excluded.length ? excluded.map((r) => { const [where, why] = box(r); return `- ${md(r.id)}: ${md(r.title)} (${md(r.year) || 'no year'}): ${where === 'notRetrieved' ? 'not retrieved' : md(why)}`; }) : ['None.']), ''].join('\n');
+    ...(excluded.length ? excluded.map((r) => { const [where, why] = box(r); return `- ${md(r.id)}: ${md(r.title)} (${md(r.year) || 'no year'}): ${where === 'notRetrieved' ? 'not retrieved' : md(why)}`; }) : ['None.']), '',
+    ...(versions.length ? ['## Items 24b and 24c: protocol and amendments', '',
+      ...versions.map((v, i) => `- ${v.file}, ${v.date}, ${i ? `amendment${v.afterScreening ? ', made after screening began' : ''}: ${md(v.reason)} (changes: ${v.file.replace(/\.md$/, '.diff')})` : `first version${v.afterScreening ? ', stored after screening began' : ''}`}; SHA-256 ${v.sha256}`), ''] : [])].join('\n');
 }
 
 // ---- data for RevMan or R
@@ -339,7 +351,7 @@ const models = (list) => tally(list.map((x) => x.model || 'model not recorded'))
 function aiUseMd(review, papers, standing, assessed, summary) {
   const records = live(review);
   const all = Object.values(review.records);
-  const lines = ['# Use of AI, and what people decided', '', ...[notCalled(standing), standing.single].filter(Boolean).flatMap((s) => [s, '']), 'An AI suggestion is never counted as a decision. Only what a person typed into a sheet counts.', '', '## What a model suggested, extracted or drafted', ''];
+  const lines = ['# Use of AI, and what people decided', '', ...[notCalled(standing), lateNote(review), standing.single].filter(Boolean).flatMap((s) => [s, '']), 'An AI suggestion is never counted as a decision. Only what a person typed into a sheet counts.', '', '## What a model suggested, extracted or drafted', ''];
   const suggestions = [['Gemini', 1, (r) => r.suggestion], ['Gemini', 2, (r) => r.fullSuggestion], ['Claude', 1, (r) => r.claude?.[1]], ['Claude', 2, (r) => r.claude?.[2]]]
     .map(([ai, pass, of]) => ({ ai, pass, of, given: records.filter(of) })).filter((s) => s.given.length);
   for (const { ai, pass, of, given } of suggestions) lines.push(`- Screening suggestions, pass ${pass}, ${ai}: ${given.length} records (${ai === 'Claude' ? 'exact Claude model not recorded' : models(given.map(of))})`);
@@ -412,7 +424,7 @@ export function buildReport(review, papers, { summary } = {}) {
   }
   const standing = standingOf(review);
   const graded = assessed ? [...new Set(Object.values(review.judgements.bias ?? {}).map((e) => e.outcome))].flatMap((outcome) => bodies(review, outcome).bodies.filter((b) => b.trials.length)) : [];
-  const notes = [notCalled(standing), standing.single, cutNote(review), assessed && graded.length ? '' : 'Risk of bias and certainty were not assessed.'];
+  const notes = [notCalled(standing), lateNote(review), standing.single, cutNote(review), assessed && graded.length ? '' : 'Risk of bias and certainty were not assessed.'];
   return {
     name: standing.name, missing: standing.missing, counts: total,
     files: {

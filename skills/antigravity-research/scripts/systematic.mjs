@@ -2,18 +2,22 @@
 // What a systematic review needs beyond research.mjs, on the same folder and review.json.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { dedupe } from './duplicates.mjs';
 import * as judgements from './judgements.mjs';
 import { REPORT_FILES, buildReport, kindOf } from './prisma.mjs';
-import { add, gather, lanes, load, stillOpen, today, update } from './research.mjs';
+import { add, gather, lanes, load, protocolFirst, screeningBegan, stillOpen, today, update } from './research.mjs';
 import { GEMINI, agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows, withdraw } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
+import { status } from './status.mjs';
 
-const HELP = `systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
+const HELP = `systematic protocol <topic> --file <protocol.md>   stores it with date and hash; screening waits for it
+systematic amend <topic> --file <protocol.md> --reason "<why>"   a new version; the earlier ones and a diff are kept
+systematic status <topic>   what is done, who is waited for and the next command; changes nothing
+systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
 systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
 systematic dedupe <topic> [--merge <idA>,<idB>[,...]] [--keep-both <idA>,<idB>[,...] | <group>]   merges certain duplicates, lists the rest;
                                                      --merge says that all those named are one paper, --keep-both that all are different
@@ -36,6 +40,58 @@ const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov
 
 function fail(message) { throw new Error(message); }
 const opened = (topic) => (load(topic).systematic ? topic : fail(`"${topic}" is a quick review: a systematic one is started with research start <topic> --systematic`));
+
+// The changed lines only, each with its line number in its own version.
+// shortcut: a table of all line pairs, fine for a protocol of a few thousand lines
+function diff(before, after) {
+  const [a, b] = [before, after].map((s) => s.replace(/\r?\n$/, '').split(/\r?\n/));
+  const same = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) same[i][j] = a[i] === b[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++; } else if (j === b.length || (i < a.length && same[i + 1][j] >= same[i][j + 1])) out.push(`- line ${i + 1}: ${a[i++]}`);
+    else out.push(`+ line ${j + 1}: ${b[j++]}`);
+  }
+  return out.map((l) => `${l}\n`).join('');
+}
+
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+// The first protocol and every amendment: a numbered copy in the review folder, never written over.
+function protocolCommand(topic, o, amending) {
+  opened(topic);
+  if (!o.file) fail('--file <protocol.md> is required');
+  if (amending && !o.reason?.trim()) fail('--reason "<why it changes>" is required');
+  if (!['.md', '.txt'].includes(extname(o.file).toLowerCase())) fail('--file must be a .md or .txt text file');
+  const bytes = readFileSync(o.file);
+  const { text } = decoded(bytes);
+  if (!text.trim()) fail(`${o.file} is empty`);
+  return update(topic, (review) => {
+    const versions = review.protocol?.versions ?? [];
+    if (!amending && versions.length) fail(`a protocol is already stored (${versions[0].date}): changes go in with systematic amend ${topic} --file <protocol.md> --reason "<why>"`);
+    if (amending && !versions.length) fail(`there is no protocol to amend: systematic protocol ${topic} --file <protocol.md>`);
+    const n = versions.length + 1;
+    const path = (name) => join('research', topic, name);
+    const version = { file: `protocol-${n}.md`, date: today(), sha256: sha256(bytes), ...(amending ? { reason: o.reason.trim() } : {}), ...(screeningBegan(review) ? { afterScreening: true } : {}) };
+    const written = [];
+    if (amending) {
+      const last = versions.at(-1);
+      const held = readFileSync(path(last.file));
+      if (sha256(held) !== last.sha256) fail(`${path(last.file)} was changed after it was stored: restore it, and give the new text to amend as a separate file`);
+      if (last.sha256 === version.sha256) fail(`this file is the same as ${last.file}: nothing to amend`);
+      written.push([`protocol-${n}.diff`, diff(decoded(held).text, text)]);
+    }
+    for (const [name, content] of [[version.file, bytes], ...written]) {
+      if (existsSync(path(name)) && !readFileSync(path(name)).equals(Buffer.from(content))) fail(`${path(name)} is already there with other content: move it away first`);
+      writeFileSync(path(name), content);
+    }
+    review.protocol = { versions: [...versions, version] };
+    return {
+      stored: path(version.file), ...version, ...(written.length ? { changes: path(written[0][0]) } : {}),
+      ...(version.afterScreening ? { note: 'screening had already begun: the report says so' } : {}),
+      ...(amending ? { remind: 'a registered protocol (PROSPERO) is updated by the user too' } : { remind: 'registering it (PROSPERO, https://www.crd.york.ac.uk/prospero/) is for the user to do' }),
+    };
+  });
+}
 
 // One search as PRISMA will count it, and its records. Every record that joins another is named.
 const log = (topic, entry, records, foundBy) => update(topic, (review) => {
@@ -114,7 +170,7 @@ const passOf = (o) => (['1', '2'].includes(o.pass) ? Number(o.pass) : fail('--pa
 
 // Claude's view, kept beside the people's and never in their place.
 function suggest(topic, o) {
-  opened(topic);
+  protocolFirst(load(opened(topic)));
   const pass = passOf(o);
   if (o.by !== 'claude') fail('--by must be claude; Gemini\'s suggestions come from research suggest');
   if (!o.decisions) fail('--decisions <file> is required');
@@ -146,6 +202,7 @@ function keep(topic, name, content) {
 
 function sheetCommand(topic, o) {
   const review = load(opened(topic));
+  protocolFirst(review);
   const pass = passOf(o);
   const reviewer = initials(o.reviewer);
   if (!atPass(review, pass).length) fail(pass === 2 ? 'no record is agreed as include or maybe at pass 1' : 'no records yet: search first');
@@ -172,7 +229,7 @@ function sheetCommand(topic, o) {
 }
 
 function collectCommand(topic, o) {
-  opened(topic);
+  protocolFirst(load(opened(topic)));
   const pass = passOf(o);
   const reviewer = initials(o.reviewer);
   if (!o.file) fail('--file <csv> is required');
@@ -391,8 +448,8 @@ function withdrawCommand(topic, o) {
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const one = { type: 'string' }; const flag = { type: 'boolean' };
-    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one, redo: one, trial: one } });
-    const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
+    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one, redo: one, trial: one, reason: one } });
+    const commands = { protocol: () => protocolCommand(topic, values), amend: () => protocolCommand(topic, values, true), status: () => status(opened(topic)), search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
       suggest: () => suggest(topic, values), sheet: () => sheetCommand(topic, values), collect: () => collectCommand(topic, values), agree: () => agreeCommand(topic, values),
       withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values), drop: () => drop(topic, values), report: () => reportCommand(topic) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);

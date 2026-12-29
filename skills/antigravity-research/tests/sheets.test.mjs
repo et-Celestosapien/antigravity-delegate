@@ -36,6 +36,7 @@ function sandbox(t) {
   file('replies.json', '{}');
   const start = async (papers = FOUR) => {
     await research('start', 'a', '--anywhere', '--systematic', '--question', file('q.json', '{}'));
+    await systematic('protocol', 'a', '--file', file('p.md', 'the protocol'));
     if (papers.length) await imported('PubMed', papers);
   };
   let exports = 0;

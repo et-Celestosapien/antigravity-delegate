@@ -118,6 +118,12 @@ function start(topic, o) {
       `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`)), '', where].join('\n');
 }
 
+export const screeningBegan = (review) => Object.values(review.records).some((r) => r.human || r.claude || r.suggestion || r.fullSuggestion);
+// A systematic review screens only against a stored protocol.
+export function protocolFirst(review) {
+  if (!review.protocol) fail(`no protocol is stored yet: write it with the user, then run systematic protocol ${review.topic} --file <protocol.md>${screeningBegan(review) ? ' (screening has already begun: decisions are kept, and it is recorded as stored after screening had begun)' : ''}`);
+}
+
 // PRISMA counts by source.
 const sourceOf = (review, source) => (review.systematic ? { source } : {});
 
@@ -536,6 +542,7 @@ const BATCH = 25;
 async function suggest(topic, o) {
   const before = load(topic);
   if (o.pass !== undefined && !(before.systematic && ['1', '2'].includes(o.pass))) fail('--pass is 1 or 2, in a systematic review only');
+  if (before.systematic) protocolFirst(before);
   const second = o.pass === '2';
   const key = second ? 'fullSuggestion' : 'suggestion';
   const scope = (review) => live(review).filter((r) => !second || goesOn(r));

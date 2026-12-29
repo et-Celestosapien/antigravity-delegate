@@ -61,7 +61,11 @@ function sandbox(t) {
   const path = join(root, 'research', 'a', 'review.json');
   const state = () => JSON.parse(readFileSync(path, 'utf8'));
   const edit = (change) => { const s = state(); change(s); writeFileSync(path, JSON.stringify(s)); };
-  const start = (...extra) => research(['start', 'a', '--anywhere', '--question', file('q.json', '{}'), ...extra]);
+  const start = async (...extra) => {
+    const r = await research(['start', 'a', '--anywhere', '--question', file('q.json', '{}'), ...extra]);
+    if (extra.includes('--systematic')) await systematic(['protocol', 'a', '--file', file('p.md', 'the protocol')]);
+    return r;
+  };
   const search = (source, query = 'q', ...extra) => systematic(['search', 'a', '--source', source, '--query', query, ...extra]);
   const imported = (content, name = 'Embase') => systematic(['import', 'a', '--file', file('export.ris', content), '--database', name, '--query', "'x':ti", '--date', '2026-12-20']);
   return { root, research, systematic, file, state, edit, start, search, imported };

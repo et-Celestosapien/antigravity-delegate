@@ -490,13 +490,19 @@ export const outcomeName = (review, given) => [...namedOutcomes(review), ...Obje
   .find((o) => outcomeKey(o) === outcomeKey(given)) ?? given.replace(/\s+/g, ' ').trim();
 
 // Every open or unconfirmed judgement, one line each. prisma and report refuse on any; finish lists them.
-export function openJudgements(review) {
-  if (!trialsOf(review).length) return [];
+// The question's outcomes and every other one drafted, each once.
+export function outcomesOf(review) {
   const outcomes = new Map();
   const drafted = Object.values(review.judgements?.bias ?? {}).map((e) => e.outcome);
   for (const outcome of [...namedOutcomes(review), ...drafted]) if (!outcomes.has(outcomeKey(outcome))) outcomes.set(outcomeKey(outcome), outcome);
-  if (!outcomes.size) return ['risk of bias: not assessed for any outcome (systematic bias)'];
-  return [...outcomes.values()].flatMap((outcome) => {
+  return [...outcomes.values()];
+}
+
+export function openJudgements(review) {
+  if (!trialsOf(review).length) return [];
+  const outcomes = outcomesOf(review);
+  if (!outcomes.length) return ['risk of bias: not assessed for any outcome (systematic bias)'];
+  return outcomes.flatMap((outcome) => {
     const found = bodies(review, outcome);
     if (found.waiting.length) return [...found.waiting.map((t) => `risk of bias, "${outcome}", ${t.label}: ${t.why}`), `GRADE, "${outcome}": no level until every trial's risk of bias is confirmed`];
     return found.bodies.filter((b) => b.trials.length).flatMap((body) => {

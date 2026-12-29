@@ -1,0 +1,160 @@
+# Systematic review, from protocol to PRISMA 2020 report
+
+For Claude, working with a clinician who need not know any programming. You run every command and explain in plain words. `research` and `systematic` below mean `node "<skill directory>/scripts/research.mjs"` and `node "<skill directory>/scripts/systematic.mjs"`, run from the user's project folder as in SKILL.md. SKILL.md's rules on confidentiality, the Bash tool, reading output whole and the quota table apply here too.
+
+## Rules that do not bend
+- **People decide** on every record, every risk-of-bias judgement and every certainty rating. You and Gemini only suggest and draft. Never fill in a person's decision, reason or judgement cell, never suggest what to type in a sheet, and never use initials for yourself.
+- **Two independent reviewers** are the standard, each with their own sheet, neither seeing the other's answers. One reviewer is possible; tell the user the report will say so.
+- **The user registers the protocol** (PROSPERO) and **runs the subscription databases** (Embase, CENTRAL, Scopus, Web of Science). You cannot.
+- **No meta-analysis** is done: nothing is pooled, converted or calculated.
+- **Never enter patient identifiers**, in the question, a query, a sheet or a reason.
+- Call it a systematic review only if `report` does.
+
+## Where are we?
+```
+systematic status <topic>
+```
+Run it at the start of every session and after every step a person finishes. It changes nothing and calls no model. For each step it lists what is done, who is waited for (`Claude`, `the user`, a reviewer's initials, `the reviewers`) and the next command; `optional` items hold nothing up. `report.refusedBecause` is what `report` would say now. Do what waits for you, then stop, tell the user in plain words what waits for them and how to do it, and send the quota table (`research finish <topic>` prints it; without a `summary.md` its complaint about that file is expected).
+
+## 1. Question and protocol
+Ask the user, a few questions at a time:
+- population, intervention or exposure, comparator, outcomes (main ones first, with time points), study designs;
+- inclusion and exclusion criteria, years and languages, and why the review is needed;
+- who the two reviewers are (initials), and whether they will see AI suggestions while screening (better not);
+- for non-randomised studies, the confounders that matter.
+
+Write `question.json` as in SKILL.md, with `outcomes` as a list and, for non-randomised studies, `confounders` as a list:
+```
+research start <topic> --question <question.json> --systematic
+```
+Then draft `protocol.md` with the user. Cover what PROSPERO asks for, in your own words: title, review question, eligibility criteria, information sources and search strategy, selection and data collection process, outcomes, risk-of-bias tool, synthesis plan, certainty assessment, timeline, team, funding and competing interests. Leave unknown items to the user; invent nothing. The user checks the form's current fields and registers at https://www.crd.york.ac.uk/prospero/ before screening starts, if they can.
+```
+systematic protocol <topic> --file <protocol.md>
+```
+It stores a copy with date and hash. AI suggestions, sheets and `collect` are refused until then. A second `protocol` is refused; every change is an amendment, given as a new file:
+```
+systematic amend <topic> --file <new protocol.md> --reason "<why>"
+```
+Every version and a `.diff` are kept, and the report lists them (item 24c). After screening began an amendment is still allowed and is marked so: say this to the user before amending. An older review that already has decisions but no protocol: store it now; decisions are kept and the report says it came late.
+
+## 2. Search
+At least two databases are needed. **Europe PMC and PubMed count as one**, both hold MEDLINE, and a trial register is not a database. So the user must run at least one of Embase, CENTRAL, Scopus or Web of Science (or another database) and give you the export.
+
+What you can search:
+```
+research search <topic> --query '<Europe PMC query>' [--max 500]
+systematic search <topic> --source pubmed --query '<PubMed query>' [--max 10000]
+systematic search <topic> --source trials --query '<ClinicalTrials.gov terms>'
+research websearch <topic>
+research cited <topic> --paper <id> --match '<words>'
+```
+If a reply says it was cut off, raise `--max` or narrow the query.
+
+For each database the user runs, **write its own strategy** in its own syntax (Emtree and `:ti,ab` for Embase, MeSH and `:ti,ab,kw` for CENTRAL, `TITLE-ABS-KEY` for Scopus, `TS=` for Web of Science). Say every time: this strategy is a draft that a medical librarian, or the user, must check before use. Ask the user to export **all** results with abstracts as **RIS** (PubMed format also works; not CSV or Excel), and to tell you the day they searched.
+```
+systematic import <topic> --file <export> --database "<name>" --query "<strategy exactly as run>" --date <yyyy-mm-dd>
+```
+Check the `records` count against the number the user saw, and report anything under `skipped`.
+
+## 3. Duplicates
+After **all** searches and imports:
+```
+systematic dedupe <topic>
+```
+Certain duplicates are merged. Uncertain pairs are listed, also in `duplicates.md`: show each pair to the user and let them say. A conference abstract and the later full paper are two reports.
+```
+systematic dedupe <topic> --merge <idA>,<idB>
+systematic dedupe <topic> --keep-both <idA>,<idB>
+systematic dedupe <topic> --keep-both <group>
+```
+
+## 4. Screening, pass 1: title and abstract
+**Suggestions** (optional help, never decisions):
+1. `research suggest <topic>`: Gemini's view; run it in the background.
+2. Your own, written before you have seen Gemini's (`research list` hides Gemini's until yours is saved). Read `research list <topic>` and `research list <topic> --paper <id>`, then:
+```
+systematic suggest <topic> --pass 1 --by claude --decisions <file.json>
+[{ "id": "MED-1", "verdict": "include", "reason": "randomised comparison" }]
+```
+`verdict` is include, exclude or maybe.
+
+**The people.** One sheet per reviewer:
+```
+systematic sheet <topic> --pass 1 --reviewer <initials>
+```
+Add `--semicolon` for Excel in a country that writes a decimal comma. `--with-ai` adds both AI views once both are complete; use it only if the protocol says so. Tell each reviewer: open your own file only; type `include`, `exclude` or `maybe` in `decision` and, if wished, a `reason`; change no other column; delete no column; save as CSV. An empty cell means undecided. Never open or summarise one reviewer's sheet for the other.
+```
+systematic collect <topic> --pass 1 --reviewer <initials> --file <filled.csv>
+```
+A refusal names the row; the reviewer fixes it. When both are in:
+```
+systematic agree <topic> --pass 1
+```
+It settles equal answers, gives Cohen's kappa and writes a sheet of the disagreements. The reviewers settle those together, filling `decision`, `reason` and `by` (both initials); then:
+```
+systematic agree <topic> --pass 1 --file <filled disagreements.csv>
+```
+A reviewer who wants their answers back out: `systematic withdraw <topic> --pass 1 --reviewer <initials>` shows what would go; add `--yes` only when they confirm.
+
+## 5. Full texts
+```
+research fetch <topic>
+```
+Only open-access text can be downloaded. Give the user the links for the rest and ask for PDFs:
+```
+research fetch <topic> --paper <id> --file <paper.pdf>
+```
+Their text goes to Google when a worker reads it: say so before the first. A paper with no text at all counts as not retrieved. Check a PDF as SKILL.md step 5 says.
+
+## 6. Screening, pass 2: full text
+As pass 1, with `--pass 2`: `research suggest <topic> --pass 2`, your suggestions from `research/<topic>/papers/<id>.txt` (`systematic suggest <topic> --pass 2 ...`), then `sheet`, `collect` and `agree`. Only `include` or `exclude`; every exclusion needs a `reason`, and these reasons are published, so ask reviewers to use the same short wording for the same ground. In `trial` they give reports of one study the same name (registration number or trial name). Tell them to read the whole paper at the link or in `papers/`, not the abstract column.
+
+## 7. Extraction
+```
+research extract <topic>
+research verify <topic>
+```
+Then read the passages as SKILL.md step 7 says, correct `extract/<id>.json` with exact quotes, and `verify`. These values are checked by script against the paper, not by a person: say so.
+
+## 8. Risk of bias
+RoB 2 for randomised trials, ROBINS-I for other studies. Questions in our words and links to the official tools: `references/rob2.md`, `references/robins-i.md`. Once for each outcome and tool:
+```
+systematic bias <topic> --tool rob2 --outcome "<outcome>" --reviewer <initials>
+systematic bias <topic> --tool robins-i --outcome "<outcome>" --confounders "<a>; <b>" --reviewer <initials>
+```
+Gemini drafts; a study of the wrong design for the tool is skipped and named. The command writes the reviewer's sheet; for the second reviewer run it again with their initials. Each fills `judgement` (`accept` takes the computed one) and `reason` (required when they differ from it, and in the other cases the command names), including the `design` row. Explain the columns and the quotes; do not argue them toward an answer.
+```
+systematic confirm <topic> --file <filled.csv> --reviewer <initials>
+```
+If reviewers differ, they discuss, and one or both change their sheet and confirm again.
+- New papers or a changed extraction reopen a judgement: run `bias` again.
+- `--redo <trial>` drafts one trial anew; it is refused while people's answers are on it.
+- `systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]` removes one person's judgements.
+- `systematic drop <topic> --outcome "<outcome>" [--tool ...] [--trial <trial>] [--yes]` removes drafts nobody has judged. Without `--yes` both only show what would go.
+
+## 9. Certainty (GRADE)
+When every trial's risk of bias is confirmed:
+```
+systematic grade <topic> --outcome "<outcome>" --reviewer <initials>
+systematic confirm <topic> --file <filled.csv> --reviewer <initials>
+```
+Reviewers judge each factor (levels down or up) and then `overall`. Factors in our words: `references/grade.md`.
+
+## 10. Report
+```
+systematic report <topic>
+```
+It refuses while anything waits for a person and names it. It writes `prisma.svg` (flow diagram), `prisma.csv`, `checklist.md`, `searches.md`, `data.csv` and `ai-use.md`; counts come only from recorded decisions. Earlier files become `previous-<name>`. `called` says whether it may be called a systematic review.
+
+Tell the user:
+- `data.csv`: **every number column (events, total, mean, sd, effect, interval) is empty on purpose.** The user fills them in from the finding and quote beside each row, checked against the paper, then analyses in RevMan or R. Empty means "not filled in", not "not reported".
+- `checklist.md`: items marked "to be written by the authors" are theirs. You may draft prose with them, from the recorded files only.
+- `ai-use.md`: belongs in the methods section.
+
+A `summary.md` is optional; if you write one, follow SKILL.md steps 8 and 9 (`research tables`, `research finish`, `research audit`), and call it a systematic review only if `report` does. PRISMA 2020: https://www.prisma-statement.org.
+
+## When a search is run again, or new records arrive
+Earlier decisions are kept. Import, `dedupe`, then `status`: the new records are undecided. Suggest for them, give each reviewer `sheet ... --new`, `collect`, `agree`, `fetch`, pass 2, `extract`; then judgements that these papers change are open again. Run `report` again.
+
+## Quota and ending a turn
+As in SKILL.md: the user sees no command output. Every message that ends your turn starts or ends with the "Antigravity quota left" table (from `research start`, later from `research finish <topic>`): before the work and after it. Gemini quota under 10% starts no new worker: say when it resets and that the same command will continue.

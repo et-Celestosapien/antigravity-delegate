@@ -1,16 +1,21 @@
 ---
 name: antigravity-research
-description: Quick evidence review for any clinical, medical or scientific question whose answer rests on published studies, in the forms people type ("do X help patients with Y", "is A better than B", "which dose is better", "what does the evidence say about ...", "is there any data on ...", "find trials comparing ...", "summarise the literature on ..."), or a request for a systematic or evidence review. Load it before answering, even when the answer seems known, because numbers from memory have no source. Searches Europe PMC and the web, extracts results with Gemini through the Antigravity CLI, checks every number against the paper and writes a referenced summary with an evidence table. Not for coding, for reading or summarising PDFs the user already has (antigravity-digest), for a definition or a quick fact the user wants from general knowledge, or for a question about one patient.
+description: Quick evidence review, or a full systematic review (PRISMA 2020) screened by people, for any clinical, medical or scientific question whose answer rests on published studies, in the forms people type ("do X help patients with Y", "is A better than B", "which dose is better", "what does the evidence say about ...", "is there any data on ...", "find trials comparing ...", "summarise the literature on ..."), or a request for a systematic review or an evidence review. Load it before answering, even when the answer seems known, because numbers from memory have no source. Searches Europe PMC and the web, extracts results with Gemini through the Antigravity CLI, checks every number against the paper and writes a referenced summary with an evidence table. Not for coding, for reading or summarising PDFs the user already has (antigravity-digest), for a definition or a quick fact the user wants from general knowledge, or for a question about one patient.
 ---
 
 # antigravity-research: Gemini searches and extracts, scripts check, Claude judges
+
+## Quick or systematic: the user chooses
+- **Quick evidence review** (this file): hours, two AI readers screen, one approval. The default for an everyday question. Never call it systematic.
+- **Systematic review** (PRISMA 2020): a registered protocol, at least one subscription database the user searches, people decide on every record, bias and certainty. Weeks of the user's time. Follow `references/systematic.md`, not the steps below.
+
+Ask which one when the user says "systematic review", "meta-analysis", "PRISMA", "PROSPERO" or says it is for publication; no meta-analysis is done either way. To resume, `systematic status <topic>` (scripts/systematic.mjs) says where a systematic review stands.
 
 The user does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's project folder; everything is saved in `research/<topic>/` there. Never `cd` away from it. Read command output whole, never through `head`, `tail`, `cut` or `grep`, and every page of `list` (`--page`). Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
 
 On Windows run these commands with the Bash tool and single-quote `--query`: Windows PowerShell 5.1 strips the double quotes inside a query.
 
 ## Before you start
-- **What this is.** A quick evidence review. If the user wants a full systematic review for publication, say that this version makes a quick evidence review only, and ask whether that helps. Never call the result systematic.
 - **Not clinical advice.** A question about one patient is not for this skill. A general question behind it can be reviewed.
 - **Confidentiality.** Search terms go to Europe PMC and Google; the question, every record's abstract, the paper text and the summary's sentences go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
 

@@ -359,7 +359,11 @@ function sandbox(t) {
   const path = join(root, 'research', 'a', 'review.json');
   const state = () => JSON.parse(readFileSync(path, 'utf8'));
   const edit = (change) => { const s = state(); change(s); writeFileSync(path, JSON.stringify(s)); };
-  const start = (...extra) => research(['start', 'a', '--anywhere', '--question', file('q.json', '{}'), ...extra]);
+  const start = async (...extra) => {
+    const r = await research(['start', 'a', '--anywhere', '--question', file('q.json', '{}'), ...extra]);
+    if (extra.includes('--systematic')) await systematic(['protocol', 'a', '--file', file('p.md', 'the protocol')]);
+    return r;
+  };
   const imported = (database, ...records) => systematic(['import', 'a', '--file', file(`${database}.ris`, records.map((l) => ['TY  - JOUR', ...l, 'ER  - ', ''].join('\n')).join('')), '--database', database, '--query', 'q', '--date', '2026-12-20']);
   const dedupe = (...extra) => systematic(['dedupe', 'a', ...extra]);
   // One person's sheets for both passes: { id, include, reason }.
