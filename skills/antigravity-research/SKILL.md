@@ -80,7 +80,7 @@ research screen <topic> --decisions <decisions.json> --rest
 The main report of a randomised trial that Gemini did not suggest out needs a reason no other excluded paper has: say what rules out that trial. Secondary reports, protocols and reviews may share one, such as "secondary analysis, main report included"; never reword a reason only to make it different. Deal with what the reply lists as `open`: `toDecide`, and `trialsNotCovered` (relevant trials with no included paper: search for the main report, or tell the user why there is none).
 
 ## 4. Approval (once)
-Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were found and excluded (`totals` in the last `screen` reply; do not count yourself) and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
+Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), the relevant-looking trials left out on a reading of a rule rather than a clear breach (title and reason, so that the user can overrule), how many records were found and excluded (`totals` in the last `screen` reply; do not count yourself) and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
 
 ## 5. Fetch
 ```
@@ -131,7 +131,7 @@ Draft: verify before clinical use.
 ```
 - What the studies show: per trial group, design, patients, results with intervals and p-values, harms. Mark preprint and abstract-only evidence.
 - Disagreements: side by side, each with its source. Do not pool or average.
-- Limits: quick review, not systematic; Europe PMC and one web search only; screening by two AI readers (Claude and Gemini), not by people; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
+- Limits: quick review, not systematic; Europe PMC and one web search only; screening by two AI readers (Claude and Gemini), not by people; in two tests against published reviews such readers left out 3 of 30 eligible trials, so relevant trials may be missing; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
 - References: copy the entries of `references.md` unchanged, with their numbers; you may add to the end of one (a page).
 
 What a trial did and did not show:

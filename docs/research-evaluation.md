@@ -135,3 +135,21 @@ No abstract or full text of an included trial was read to choose.
 - the share of records each would exclude.
 
 **Limits of this test.** The review is a rapid one on a screening-participation question, not a drug or treatment effect. Its strings carry no field tags, so PubMed's own term mapping, which may have changed since 2021, decides what they match; the search finds only two thirds of the review's trials.
+
+### Result of the second test (30 December 2026): failed
+
+With the changed rule the two AI screeners together kept **18 of the 20** trials (90%). The pass mark was 19.
+
+| | Trials kept | Records kept (include or maybe) |
+|---|---|---|
+| Gemini alone | 18 of 20 | 35 of 556 |
+| Claude alone (Sonnet, without Gemini's answers) | 18 of 20 | 26 of 560 |
+| Kept by either | **18 of 20** | 37 of 560 |
+
+Gemini gave no answer for 4 records in this run; none is an included trial.
+
+**The two trials both left out:** Slater 2018 (29891726), because the effect of the incentive could not be separated from mail and patient navigation, and Coronado 2020 (32739569), because its abstract names no behavioural economics. Both are readings of the review's own exclusion rules on which its authors decided otherwise. No abstract was silent on an outcome here, so the changed rule was neither confirmed nor refuted. The screening instructions were not changed again: a rule fitted to each miss would only fit the past.
+
+**A flaw of this run:** the Claude screener reported that a memory plugin had shown it the number of the published review. It said it did not open or use it; that cannot be checked.
+
+**Both tests together:** 27 of 30 trials kept, 3 missed, each by both AIs at once. A second AI added no trial that the first had missed. Claude and Gemini are not two independent reviewers, and their suggestions must not decide what people do not look at.

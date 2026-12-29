@@ -70,7 +70,7 @@ Ask a clinical or scientific question in plain words and get a **quick evidence 
 ### Systematic review (new in 0.7)
 Ask for a systematic review and Claude walks you from protocol to a PRISMA 2020 report: protocol with date, hash and amendments; searches of Europe PMC, PubMed and ClinicalTrials.gov, and RIS or PubMed-format exports you make from Embase, CENTRAL, Scopus or Web of Science; duplicates; screening by people in CSV sheets (two independent reviewers are the standard), with AI suggestions kept apart; full texts; extraction; RoB 2, ROBINS-I and GRADE drafts that count only once a person confirms them; then a flow diagram, checklist, search log, data table and a record of AI use. `systematic status` says who is waited for. You register the protocol and run the subscription databases yourself. No meta-analysis is done, and the number columns of the data table are left empty for you. See [`systematic.md`](skills/antigravity-research/references/systematic.md).
 
-Limits: it has never been tested against a published systematic review, nor with real Embase, CENTRAL, Scopus or Web of Science exports, nor with real Excel (the tests use made-up files).
+Limits: in two tests against published systematic reviews the AI screeners kept 27 of 30 included trials and failed the 95% mark both times ([results](docs/research-evaluation.md)), so people must judge every record. It has not been tested with real Embase, CENTRAL, Scopus or Web of Science exports, or with real Excel (the tests use made-up files).
 
 ## Troubleshooting
 | Problem | Fix |

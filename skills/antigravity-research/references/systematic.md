@@ -71,7 +71,7 @@ systematic dedupe <topic> --keep-both <group>
 ```
 
 ## 4. Screening, pass 1: title and abstract
-**Suggestions** (optional help, never decisions):
+**Suggestions** (optional help, never decisions). Tell the user before they rely on them: in two tests against published reviews Gemini and Claude together left out 3 of 30 eligible trials, always both the same ones. So nobody may skip a record because both say exclude, and AI never stands in for the second reviewer.
 1. `research suggest <topic>`: Gemini's view; run it in the background.
 2. Your own, written before you have seen Gemini's (`research list` hides Gemini's until yours is saved). Read `research list <topic>` and `research list <topic> --paper <id>`, then:
 ```
