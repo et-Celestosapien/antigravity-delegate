@@ -22,7 +22,7 @@ const TEXT = { full: 'full text', abstract: 'abstract only', pdf: 'supplied by u
 const reason = (fact) => String(fact.why ?? 'not checked').replace(/not in the quote: [^;]*/, 'a number or unit in the value is not in the quote');
 
 // What a file may show of a form. Labels are the worker's own words, so a number in one must at least be in the paper.
-function verified(text) {
+export function verified(text) {
   const printed = new Set(numbers(text));
   return {
     label: (s) => (numbers(s).every((n) => printed.has(n)) ? s : 'UNVERIFIED'),

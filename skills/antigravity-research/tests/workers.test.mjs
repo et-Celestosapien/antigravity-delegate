@@ -306,7 +306,7 @@ describe('workers', { concurrency: true }, () => {
     assert.match(r.out, /MED-2, MED-3, MED-4: left out by the worker, run suggest again/);
     assert.match(r.out, /not asked for: MED-999/);
     assert.match(r.out, /57 of 60 records have a suggestion: 1 include, 0 unsure, 56 exclude/);
-    assert.deepEqual(s.read('review.json').records['MED-1'].suggestion, { verdict: 'include', reason: 'meets | the rules', trial: 'NEO', report: 'secondary' });
+    assert.deepEqual(s.read('review.json').records['MED-1'].suggestion, { verdict: 'include', reason: 'meets | the rules', trial: 'NEO', report: 'secondary', model: 'gemini-4-hydrogen-high' });
     s.reply({});
     const again = await s.run('suggest');
     assert.equal(again.code, 0, again.err);

@@ -456,7 +456,8 @@ async function websearch(topic) {
   const quota = readQuota();
   if (lowGemini(quota)) fail(`${lowGemini(quota)}: try again later`);
   const titles = Object.values(before.records).map((r) => r.title);
-  const { data, error } = await searchWeb({ question: before.question, titles, model: await workerModel() });
+  const model = await workerModel();
+  const { data, error } = await searchWeb({ question: before.question, titles, model });
   if (error) fail(`web search failed: ${error}`);
   const records = []; const unmatched = []; const failed = [];
   for (const paper of data.papers) {
@@ -472,7 +473,7 @@ async function websearch(topic) {
     const key = (u) => `${u.title} ${u.doi} ${u.pmid}`.toLowerCase();
     const listed = new Set(review.unmatched.map(key));
     for (const u of unmatched) if (!listed.has(key(u))) { listed.add(key(u)); review.unmatched.push(u); }
-    review.searches.push({ ...sourceOf(review, 'web search'), query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
+    review.searches.push({ ...sourceOf(review, 'web search'), query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen, model });
     return fresh;
   });
   if (failed.length) {
@@ -549,7 +550,7 @@ async function suggest(topic, o) {
   await lanes(queue, 'suggest', failed, async ({ records }, model) => {
     const { found, invented } = await suggestRecords({ question: before.question, records, model, ...(second ? { text: paperOf(topic, records[0].id) } : {}) });
     update(topic, (review) => {
-      for (const [id, suggestion] of found) if (review.records[id]) review.records[id][key] = suggestion;
+      for (const [id, suggestion] of found) if (review.records[id]) review.records[id][key] = { ...suggestion, model };
     });
     const left = records.filter((r) => !found.has(r.id)).map((r) => r.id);
     if (left.length) failed.push(`${left.join(', ')}: left out by the worker, run suggest again`);
@@ -597,7 +598,7 @@ function verify(topic) {
 }
 
 // Included papers in reference order, each with its form rechecked against the paper text as it is now.
-function gather(topic, review) {
+export function gather(topic, review) {
   return included(review).sort((a, b) => a.ref - b.ref).map((record) => {
     const text = existsSync(paperFile(topic, record.id)) ? readFileSync(paperFile(topic, record.id), 'utf8') : '';
     try {

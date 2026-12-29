@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // What a systematic review needs beyond research.mjs, on the same folder and review.json.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { dedupe } from './duplicates.mjs';
 import * as judgements from './judgements.mjs';
-import { add, lanes, load, stillOpen, today, update } from './research.mjs';
+import { REPORT_FILES, buildReport } from './prisma.mjs';
+import { add, gather, lanes, load, stillOpen, today, update } from './research.mjs';
 import { GEMINI, agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows, withdraw } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 
@@ -29,7 +30,8 @@ systematic bias <topic> --tool rob2|robins-i --outcome "<outcome>" [--reviewer <
 systematic grade <topic> --outcome "<outcome>" [--reviewer <initials>] [--semicolon]   once every trial's risk of bias is confirmed
 systematic confirm <topic> --file <csv> --reviewer <initials>   reads a filled bias or grade sheet
 systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]   removes that person's judgements
-systematic drop <topic> --outcome "<outcome>" [--tool rob2|robins-i|grade] [--trial <trial>] [--yes]   removes drafts nobody has judged`;
+systematic drop <topic> --outcome "<outcome>" [--tool rob2|robins-i|grade] [--trial <trial>] [--yes]   removes drafts nobody has judged
+systematic report <topic>   PRISMA 2020 flow, checklist, searches, data.csv and the use of AI; earlier report files become previous-<name>`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -275,7 +277,7 @@ async function bias(topic, o) {
       const key = judgements.biasKey(outcome, trial);
       // Judged meanwhile: left as it is.
       if (map[key] && (map[key].tool !== tool || JSON.stringify(map[key].basis) === JSON.stringify(done.entry.basis)) && judgements.answeredBy(map[key]).length) return;
-      map[key] = { ...done.entry, ...(map[key]?.tool === tool && map[key].confirmed ? { confirmed: map[key].confirmed } : {}) };
+      map[key] = { ...done.entry, model, ...(map[key]?.tool === tool && map[key].confirmed ? { confirmed: map[key].confirmed } : {}) };
     });
   });
   const state = judgements.biasState(load(topic), outcome);
@@ -304,7 +306,7 @@ async function grade(topic, o) {
       const map = (now.judgements.grade ??= {});
       const key = judgements.gradeKey(outcome, body.design);
       const trials = Object.fromEntries(body.trials.map((t) => [t.label, t.bias.overall]));
-      map[key] = { outcome, design: body.design, basis: body.basis, trials, leftOut: body.leftOut, factors, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
+      map[key] = { outcome, design: body.design, basis: body.basis, trials, leftOut: body.leftOut, factors, model, ...(map[key]?.confirmed ? { confirmed: map[key].confirmed } : {}) };
     });
   });
   return {
@@ -331,6 +333,20 @@ function confirmCommand(topic, o) {
     : { trials: judgements.biasState(review, done.outcome).map((t) => ({ trial: t.label, ...(t.why ? { state: t.why } : { overall: t.items.overall.judgement, confirmedBy: t.by }) })) };
   const open = judgements.openJudgements(review);
   return { ...done, ...state, openJudgements: { count: open.length, first: open.slice(0, 20) } };
+}
+
+function reportCommand(topic) {
+  opened(topic);
+  const dir = join('research', topic);
+  // An earlier report is set aside first, so that after a refusal none is left that looks current.
+  for (const name of REPORT_FILES) {
+    if (!existsSync(join(dir, name))) continue;
+    try { renameSync(join(dir, name), join(dir, `previous-${name}`)); } catch (error) { fail(`${join(dir, name)} cannot be set aside (${error.code}): close it, then run report again`); }
+  }
+  const review = load(topic);
+  const { files, name, missing, counts } = buildReport(review, gather(topic, review), { summary: existsSync(join(dir, 'summary.md')) });
+  for (const [file, content] of Object.entries(files)) writeFileSync(join(dir, file), content);
+  return { called: name, ...(missing.length ? { notSystematicBecause: missing } : {}), written: Object.keys(files).map((f) => join(dir, f)), counts };
 }
 
 const checkTool = (tool) => tool === 'grade' || Object.hasOwn(judgements.TOOLS, tool) || fail('--tool must be rob2, robins-i or grade');
@@ -372,7 +388,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one, redo: one, trial: one } });
     const commands = { search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
       suggest: () => suggest(topic, values), sheet: () => sheetCommand(topic, values), collect: () => collectCommand(topic, values), agree: () => agreeCommand(topic, values),
-      withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values), drop: () => drop(topic, values) };
+      withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values), drop: () => drop(topic, values), report: () => reportCommand(topic) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);
   } catch (error) {
     console.error(`systematic: ${error.message.replace(/\s*\n\s*/g, ' ')}`);
