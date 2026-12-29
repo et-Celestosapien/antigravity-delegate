@@ -647,7 +647,7 @@ test('one assessor: status waits for a second, and the report says how much rest
   const waits = (now, name) => now.steps.find((x) => x.step === name).waiting;
   const second = (now, name) => {
     assert.ok(waits(now, name).some((w) => !w.optional && w.who === 'a second assessor'), JSON.stringify(waits(now, name)));
-    assert.ok(waits(now, name).some((w) => w.optional && w.who === 'the user' && /only if one assessor is all there will be/.test(w.what)));
+    assert.ok(waits(now, name).some((w) => w.optional && w.who === 'the user' && /only if one assessor is all there will be/.test(w.what) && /systematic one-reviewer a/.test(w.run)));
   };
   assert.match(waits(await status(), 'risk of bias')[0].run, /--tool rob2\|robins-i/);
   ok(await s.confirm('AB', s.filled(ok(await s.bias('rob2', '--reviewer', 'AB')).sheet, { '*': 'accept' })));
@@ -661,9 +661,15 @@ test('one assessor: status waits for a second, and the report says how much rest
     assert.match(read(name), /Risk of bias: 1 of 1 judgement rests on one person only \(AB\)/, name);
     assert.match(read(name), /Certainty: 1 of 1 judgement rests on one person only \(AB\)/, name);
   }
-  // The report written: the choice is made, nothing is held up.
+  // Neither the certainty draft nor the report files are the user's choice.
   now = await status();
-  assert.ok(waits(now, 'certainty').every((w) => w.optional));
+  second(now, 'risk of bias');
+  second(now, 'certainty');
+  ok(await s.systematic('one-reviewer', 'a'));
+  now = await status();
+  assert.deepEqual([...waits(now, 'risk of bias'), ...waits(now, 'certainty')], []);
+  ok(await s.systematic('report', 'a'));
+  assert.match(read('ai-use.md'), /recorded on \d{4}-\d\d-\d\d that one person is all there will be/);
 });
 
 test('status: a ROBINS-I command names the confounders it needs', async (t) => {

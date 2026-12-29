@@ -254,12 +254,62 @@ test('one reviewer: status waits for the second, also after a withdrawn sheet; a
   assert.equal((await s.ok(s.systematic('agree', 'a', '--pass', '1'))).json.settledOnOnePerson, 0);
   await s.ok(s.systematic('withdraw', 'a', '--pass', '1', '--reviewer', 'AB', '--yes'));
   await alone();
-  // The user's own choice: then the second reviewer no longer holds anything up.
+  // Settling is not the choice: only the recorded command ends the wait.
   assert.equal((await s.ok(s.systematic('agree', 'a', '--pass', '1'))).json.settledOnOnePerson, 2);
-  const now = await s.status();
-  assert.deepEqual(real(now), []);
-  assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.who === 'a second reviewer'));
+  assert.deepEqual(real(await s.status()).map((w) => w.who), ['a second reviewer']);
+  await s.ok(s.systematic('report', 'a'));
+  const said = () => readFileSync(join(s.dir, 'ai-use.md'), 'utf8');
+  assert.match(said(), /No choice to work with one person was recorded/);
+  assert.deepEqual(real(await s.status()).map((w) => w.who), ['a second reviewer']);
+  const made = (await s.ok(s.systematic('one-reviewer', 'a'))).json;
+  assert.match(s.state().oneReviewer, /^\d{4}-\d\d-\d\d$/);
+  assert.equal(made.oneReviewer, s.state().oneReviewer);
+  let now = await s.status();
+  assert.deepEqual(step(now, 'screening pass 1').waiting.filter((w) => /reviewer|the user/.test(w.who)), []);
+  await s.ok(s.systematic('report', 'a'));
+  assert.match(said(), /recorded on \d{4}-\d\d-\d\d that one person is all there will be/);
+  await s.ok(s.systematic('one-reviewer', 'a', '--undo'));
+  assert.equal(s.state().oneReviewer, undefined);
+  assert.deepEqual(real(await s.status()).map((w) => w.who), ['a second reviewer']);
 });
+
+test('withdraw leaves one reviewer: the reply sends for the second, not to agree', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.protocol();
+  await s.load();
+  for (const who of ['AB', 'CD']) await s.judge(1, who, 'exclude');
+  const r = (await s.ok(s.systematic('withdraw', 'a', '--pass', '1', '--reviewer', 'CD'))).json;
+  assert.match(r.oneReviewer, /only AB is left.*collected before agree.*Only if the user says.*systematic one-reviewer a/);
+});
+
+test('a marked record that absorbs a duplicate judged at full text loses the mark, and the reply says how to go on', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.protocol();
+  await s.load();
+  await s.load('Embase', paper(3, 'Aspirin in pregnancy'));
+  for (const who of ['AB', 'CD']) await s.judge(1, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '1'));
+  await s.ok(s.research('fetch', 'a'));
+  const [kept, copy] = ['MED-1', 'MED-3'];
+  await s.ok(s.research('fetch', 'a', '--paper', kept, '--not-retrieved'));
+  await s.ok(s.research('fetch', 'a', '--paper', copy, '--file', s.file('copy.txt', 'Aspirin in pregnancy, whole text')));
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const done = (await s.ok(s.systematic('dedupe', 'a', '--merge', `${kept},${copy}`))).json;
+  assert.equal(s.state().records[kept].duplicateOf, undefined);
+  assert.equal(s.state().records[kept].notRetrieved, undefined);
+  assert.equal(done.markRemoved[0].id, kept);
+  assert.match(done.markRemoved[0].next, new RegExp(`research fetch a --paper ${kept} --file .*${copy}\\.txt`));
+  assert.deepEqual(Object.keys(s.state().records[kept].human[2]).sort(), ['AB', 'CD']);
+  // The command the reply names works, and the report follows.
+  await s.ok(s.research('fetch', 'a', '--paper', kept, '--file', done.markRemoved[0].next.split('--file ')[1]));
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const report = (await s.ok(s.systematic('report', 'a'))).json;
+  assert.deepEqual([report.counts.notRetrieved, report.counts.studies], [0, 2]);
+});
+
 
 test('a report nobody can get: marked by hand, needs no verdict, counted as not retrieved, and the way back', async (t) => {
   const s = sandbox(t);

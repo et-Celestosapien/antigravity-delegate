@@ -16,6 +16,7 @@ import { status } from './status.mjs';
 
 const HELP = `systematic protocol <topic> --file <protocol.md>   stores it with date and hash; screening waits for it
 systematic amend <topic> --file <protocol.md> --reason "<why>"   a new version; the earlier ones and a diff are kept
+systematic one-reviewer <topic> [--undo]   records that the user says one person is all there will be; status then stops waiting for a second
 systematic status <topic>   what is done, who is waited for and the next command; changes nothing
 systematic search <topic> --source pubmed|trials --query <q> [--max 10000]
 systematic import <topic> --file <export> --database "<name>" --query <q> --date <yyyy-mm-dd>   RIS or PubMed format
@@ -134,10 +135,30 @@ function importExport(topic, o) {
   return { database: o.database, countedAs: kindOf(o.database), records: records.length, ...done, encoding, skipped, ...(skipped.length ? { note: `${skipped.length} part(s) of the file were not read: see skipped` } : {}) };
 }
 
+// A record marked as not retrieved whose duplicate has its text, or verdicts on it, was retrieved after all.
+function unmark(review) {
+  const done = [];
+  for (const r of Object.values(review.records)) {
+    if (!r.notRetrieved || r.duplicateOf) continue;
+    const copies = Object.values(review.records).filter((c) => c.duplicateOf === r.id);
+    const held = copies.find((c) => ['full', 'pdf'].includes(c.text));
+    if (!held && ![r, ...copies].some((c) => c.human?.[2] || c.agreed?.[2])) continue;
+    delete r.notRetrieved;
+    delete r.text;
+    const attach = held && r.status !== 'excluded';
+    done.push({
+      id: r.id, why: `its duplicate ${held ? `${held.id} has the full text` : 'holds full-text verdicts'}: the "not retrieved" mark is removed, verdicts are kept`,
+      next: attach ? `research fetch ${review.topic} --paper ${r.id} --file research/${review.topic}/papers/${held.id}.txt` : `research fetch ${review.topic}`,
+    });
+  }
+  return done;
+}
+
 function duplicates(topic, o) {
   opened(topic);
   return update(topic, (review) => {
     const { certain, uncertain, large } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'] });
+    const unmarked = unmark(review);
     const records = Object.values(review.records);
     const dups = records.filter((r) => r.duplicateOf);
     const line = (r) => `${r.id} -> ${r.duplicateOf}: ${r.duplicateWhy}: ${r.title}`;
@@ -159,6 +180,7 @@ function duplicates(topic, o) {
     return {
       records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
       uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,
+      ...(unmarked.length ? { markRemoved: unmarked } : {}),
       ...(records.some((r) => r.conflict) ? { openAgain: records.filter((r) => r.conflict).map((r) => ({ id: r.id, conflict: r.conflict })), openAgainWhy: 'merged records were judged differently: where a reviewer is named, that one judges again (sheet --new, collect), then agree; where only "agreed" is named, run agree' } : {}),
       ...(groups.length ? { largeGroups: groups.slice(0, 20).map((g) => ({ ...g, ids: g.ids.slice(0, 50) })), lookAtLargeGroups: howTo } : {}),
       ...(certain.length > 30 || pairs.length > 20 || groups.length > 20 || large.some((g) => g.size > 50) ? { note: `not all are shown here: read ${fullList}` } : {}),
@@ -167,6 +189,16 @@ function duplicates(topic, o) {
 }
 
 const passOf = (o) => (['1', '2'].includes(o.pass) ? Number(o.pass) : fail('--pass must be 1 (title and abstract) or 2 (full text)'));
+
+// Only the user can say that no second person will come; it is recorded, never read off what was done.
+function oneReviewer(topic, o) {
+  opened(topic);
+  return update(topic, (review) => {
+    if (o.undo) delete review.oneReviewer; else review.oneReviewer ??= today();
+    return review.oneReviewer ? { oneReviewer: review.oneReviewer, note: 'status no longer waits for a second reviewer or assessor; the report says what rests on one person', undo: `systematic one-reviewer ${topic} --undo` }
+      : { oneReviewer: null, note: 'status waits for a second reviewer and assessor again' };
+  });
+}
 
 // Claude's view, kept beside the people's and never in their place.
 function suggest(topic, o) {
@@ -441,15 +473,15 @@ function withdrawCommand(topic, o) {
     reviewer: done.reviewer, pass, [o.yes ? 'removed' : 'wouldRemove']: done.answers,
     [o.yes ? 'reopened' : 'wouldReopen']: { count: done.reopened.length, ids: done.reopened.slice(0, 20) },
     ...(o.yes ? {} : { note: 'nothing changed: run again with --yes to remove' }),
-    ...(done.left.length === 1 ? { oneReviewer: `only ${done.left[0]} is left: what ${done.left[0]} judged alone is settled by that one reviewer again (systematic agree), and the report must say so` } : {}),
+    ...(done.left.length === 1 ? { oneReviewer: `only ${done.left[0]} is left: a second reviewer judges and is collected before agree. Only if the user says one reviewer is all there will be: systematic one-reviewer ${topic}, then systematic agree; the report says so` } : {}),
   };
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const one = { type: 'string' }; const flag = { type: 'boolean' };
-    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, tool: one, outcome: one, confounders: one, redo: one, trial: one, reason: one } });
-    const commands = { protocol: () => protocolCommand(topic, values), amend: () => protocolCommand(topic, values, true), status: () => status(opened(topic)), search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
+    const { positionals: [command, topic], values } = parseArgs({ allowPositionals: true, options: { source: one, query: one, max: one, file: one, database: one, date: one, merge: one, 'keep-both': one, pass: one, by: one, decisions: one, reviewer: one, 'with-ai': flag, new: flag, semicolon: flag, yes: flag, undo: flag, tool: one, outcome: one, confounders: one, redo: one, trial: one, reason: one } });
+    const commands = { protocol: () => protocolCommand(topic, values), amend: () => protocolCommand(topic, values, true), status: () => status(opened(topic)), 'one-reviewer': () => oneReviewer(topic, values), search: () => search(topic, values), import: () => importExport(topic, values), dedupe: () => duplicates(topic, values),
       suggest: () => suggest(topic, values), sheet: () => sheetCommand(topic, values), collect: () => collectCommand(topic, values), agree: () => agreeCommand(topic, values),
       withdraw: () => withdrawCommand(topic, values), bias: () => bias(topic, values), grade: () => grade(topic, values), confirm: () => confirmCommand(topic, values), drop: () => drop(topic, values), report: () => reportCommand(topic) };
     console.log(Object.hasOwn(commands, command ?? '') ? JSON.stringify(await commands[command](), null, 2) : HELP);

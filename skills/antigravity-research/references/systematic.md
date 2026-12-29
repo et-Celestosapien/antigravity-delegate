@@ -63,7 +63,7 @@ After **all** searches and imports:
 ```
 systematic dedupe <topic>
 ```
-Certain duplicates are merged. Uncertain pairs are listed, also in `duplicates.md`: show each pair to the user and let them say. A conference abstract and the later full paper are two reports.
+Certain duplicates are merged. Uncertain pairs are listed, also in `duplicates.md`: show each pair to the user and let them say. A conference abstract and the later full paper are two reports. If a merge gives a record marked "not retrieved" a text or verdicts, the mark is removed and `markRemoved` gives the next command: run it.
 ```
 systematic dedupe <topic> --merge <idA>,<idB>
 systematic dedupe <topic> --keep-both <idA>,<idB>
@@ -92,7 +92,12 @@ A refusal names the row; the reviewer fixes it. When both are in:
 ```
 systematic agree <topic> --pass 1
 ```
-With one reviewer's answers alone, `agree` settles every record on that one person (`settledOnOnePerson` says how many). Run it so **only if the user says one reviewer is all there will be**; until then `status` waits for the second.
+With one reviewer's answers alone, `agree` settles every record on that one person (`settledOnOnePerson` says how many). Do that **only if the user has said, in their own words, that one reviewer is all there will be**. Record it first:
+```
+systematic one-reviewer <topic>
+systematic one-reviewer <topic> --undo
+```
+Never run it on your own judgement, to get past a waiting step. It covers screening, bias and certainty; until it is recorded `status` waits for the second person at each, whatever was done since. The report says what rests on one person and whether the choice was recorded.
 It settles equal answers, gives Cohen's kappa and writes a sheet of the disagreements. The reviewers settle those together, filling `decision`, `reason` and `by` (both initials); then:
 ```
 systematic agree <topic> --pass 1 --file <filled disagreements.csv>
@@ -135,7 +140,7 @@ Gemini drafts; a study of the wrong design for the tool is skipped and named. Th
 ```
 systematic confirm <topic> --file <filled.csv> --reviewer <initials>
 ```
-If reviewers differ, they discuss, and one or both change their sheet and confirm again. Two assessors are the standard: `status` waits for the second. Only if the user says one assessor is all there will be, go on; the report counts the judgements that rest on one person, for bias and for certainty.
+If reviewers differ, they discuss, and one or both change their sheet and confirm again. Two assessors are the standard: `status` waits for the second, unless the user's choice is recorded (`systematic one-reviewer`, section 4; only on the user's own words). The report counts the judgements that rest on one person, for bias and for certainty.
 - New papers or a changed extraction reopen a judgement: run `bias` again.
 - `--redo <trial>` drafts one trial anew; it is refused while people's answers are on it.
 - `systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]` removes one person's judgements.

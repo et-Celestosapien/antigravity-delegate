@@ -47,7 +47,7 @@ export function* waiting(review) {
     const stale = wanted.filter((r) => r.agreed?.[pass]?.verdict !== copy.records[r.id].agreed[pass].verdict).map((r) => r.id);
     if (stale.length) {
       const one = new Set(wanted.flatMap((r) => Object.keys(r.human[pass]))).size < 2;
-      yield { step, text: `${one ? `only one reviewer has judged pass ${pass}: the second judges too (systematic sheet ${t} --pass ${pass} --reviewer <initials>, then collect); only if one reviewer is all there will be, run systematic agree` : `the agreement of pass ${pass} is not up to date, run systematic agree`} ${t} --pass ${pass}: ${some(stale)}` };
+      yield { step, text: `${one && !review.oneReviewer ? `only one reviewer has judged pass ${pass}: the second judges too (systematic sheet ${t} --pass ${pass} --reviewer <initials>, then collect); only if one reviewer is all there will be, record it (systematic one-reviewer ${t}) and run systematic agree` : `the agreement of pass ${pass} is not up to date, run systematic agree`} ${t} --pass ${pass}: ${some(stale)}` };
       continue;
     }
     if (pass === 2) {
@@ -185,7 +185,9 @@ function standingOf(review) {
       const alone = done.filter((s) => s.by.length === 1);
       return alone.length ? `${what}: ${alone.length} of ${plural(done.length, 'judgement')} ${alone.length === 1 ? 'rests' : 'rest'} on one person only (${[...new Set(alone.flatMap((s) => s.by))].sort().join(', ')}).` : '';
     });
-  return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single: [single, ...rests].filter(Boolean).join(' '), screening: single, bias: rests[0], certainty: rests[1] };
+  const alone = [single, ...rests].filter(Boolean);
+  if (alone.length) alone.push(review.oneReviewer ? `The user recorded on ${review.oneReviewer} that one person is all there will be.` : 'No choice to work with one person was recorded.');
+  return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single: alone.join(' '), screening: single, bias: rests[0], certainty: rests[1] };
 }
 // A protocol stored after anyone, person or model, had begun to screen is said to be late wherever the review is described.
 const lateNote = (review) => (review.protocol?.versions?.[0].afterScreening ? 'The protocol was stored after screening had begun.' : '');

@@ -39,7 +39,7 @@ function screeningStep(review, pass) {
   const stored = (from, r) => from.records[r.id].agreed?.[pass]?.verdict;
   const open = wanted.filter((r) => !stored(review, r));
   if (!reviewers.length) todo.push({ who: 'two reviewers', what: `each judges ${wanted.length} record(s), without seeing the other's answers`, run: sheet('<initials>') });
-  else {
+  if (reviewers.length) {
     for (const who of reviewers) {
       const missing = wanted.filter((r) => !r.human?.[pass]?.[who]).map((r) => r.id);
       if (missing.length) todo.push({ who, what: `${missing.length} record(s) not judged: ${some(missing)}`, run: sheet(who, true) });
@@ -53,13 +53,11 @@ function screeningStep(review, pass) {
       if (list?.count) todo.push({ who: 'the reviewers', what: `${list.count} ${what} to settle together: ${some(list.ids)}`, run: `${run} writes the sheet; once it is filled in: ${run} --file <that sheet>` });
     }
     done += `; ${wanted.length - open.length} agreed`;
-    if (reviewers.length > 1) {
-      if (wanted.some((r) => stored(copy, r) !== stored(review, r))) todo.push({ who: 'Claude', what: 'equal answers not yet settled', run });
-    } else {
-      // Waited for until the user has chosen to settle on one person's answers.
-      todo.push({ who: 'a second reviewer', optional: !open.length, what: `two independent reviewers are the standard; with ${reviewers[0]} alone the report says so`, run: sheet('<initials>') });
-      if (open.length) todo.push({ who: 'the user', optional: true, what: `only if one reviewer is all there will be: settle on ${reviewers[0]}'s answers alone`, run });
-    }
+    if ((reviewers.length > 1 || review.oneReviewer) && wanted.some((r) => stored(copy, r) !== stored(review, r))) todo.push({ who: 'Claude', what: 'equal answers not yet settled', run });
+  }
+  if (reviewers.length === 1 && !review.oneReviewer) {
+    todo.push({ who: 'a second reviewer', what: `two independent reviewers are the standard; with ${reviewers[0]} alone the report says so`, run: sheet('<initials>') });
+    todo.push({ who: 'the user', optional: true, what: 'only if one reviewer is all there will be, and the user has said so: record it', run: `systematic one-reviewer ${t}, then systematic agree ${t} --pass ${pass}` });
   }
   // Suggestions are an aid and never required.
   if (open.length) {
@@ -108,8 +106,6 @@ function judgementStep(review, kind) {
   const todo = [];
   let confirmed = 0;
   const single = [];
-  // One assessor is waited on until the user has gone on to the next step with it.
-  const movedOn = existsSync(join('research', t, 'prisma.svg')) || (kind === 'bias' && Object.keys(review.judgements?.grade ?? {}).length > 0);
   const wait = (label, why, command) => {
     const drafting = /^(not drafted|open again)/.test(why);
     todo.push({
@@ -136,10 +132,10 @@ function judgementStep(review, kind) {
       }
     }
   }
-  if (single.length) {
+  if (single.length && !review.oneReviewer) {
     const again = kind === 'bias' ? `systematic bias ${t} --tool rob2|robins-i` : `systematic grade ${t}`;
-    todo.push({ who: 'a second assessor', optional: movedOn, what: `${single.length} judgement(s) rest on one person: ${some(single)}`, run: `${again} --outcome "<outcome>" --reviewer <initials>, then systematic confirm` });
-    if (!movedOn) todo.push({ who: 'the user', optional: true, what: 'only if one assessor is all there will be: go on; the report says how many judgements rest on one person', run: kind === 'bias' ? `systematic grade ${t} --outcome "<outcome>"` : `systematic report ${t}` });
+    todo.push({ who: 'a second assessor', what: `${single.length} judgement(s) rest on one person: ${some(single)}`, run: `${again} --outcome "<outcome>" --reviewer <initials>, then systematic confirm` });
+    todo.push({ who: 'the user', optional: true, what: 'only if one assessor is all there will be, and the user has said so: record it', run: `systematic one-reviewer ${t}` });
   }
   return { done: `${confirmed} confirmed${kind === 'grade' && !confirmed && !todo.length ? ' (waits for the risk of bias)' : ''}`, waiting: todo };
 }
