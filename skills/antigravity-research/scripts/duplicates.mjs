@@ -1,8 +1,10 @@
 // Records of one paper from several databases: merged when certain, listed for a person when not. Nothing is deleted.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // What a kept record can receive from its duplicates. `own` holds its own values, so a merge can be undone.
-const KEYS = ['pmid', 'pmcid', 'doi', 'abstract', 'openAccess', 'retracted', 'authors', 'journal', 'year', 'pubTypes', 'trialIds', 'foundBy', 'sources', 'human', 'agreed'];
+const KEYS = ['pmid', 'pmcid', 'doi', 'abstract', 'openAccess', 'retracted', 'authors', 'journal', 'year', 'pubTypes', 'trialIds', 'foundBy', 'sources', 'human', 'agreed', 'other'];
 // The state of a record's text: which text it has, the "not retrieved" mark, and `textFrom`, the duplicate whose file is read.
 const TEXT = ['text', 'imageTables', 'notRetrieved', 'unmarked', 'textFrom'];
 const snapshot = (r) => structuredClone({ ...Object.fromEntries([...KEYS, ...TEXT].filter((k) => k in r).map((k) => [k, r[k]])), text: r.text ?? null });
@@ -507,6 +509,104 @@ export function repool(review, id, copies = Object.values(review.records).filter
   if (review.systematic) settle(kept, dups.length ? [{ id, ...kept.own }, ...dups] : [kept]);
 }
 
+// ---- what a person said at full text holds only for the text it was said on
+
+// Which text a record shows: whose it is and its hash. Before a fetch that is title and abstract, what the sheet shows.
+export function textVersion(review, r) {
+  let text = `${r.title}\n${r.abstract}`;
+  if (['abstract', 'full', 'pdf'].includes(r.text)) try { text = readFileSync(join('research', review.topic, 'papers', textFile(r)), 'utf8'); } catch { /* gone: fetch says so */ }
+  return `${r.textFrom ?? r.id} ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+}
+export const sameText = (a, b) => a.split(' ')[1] === b.split(' ')[1];
+
+// The places of a record's own values that hold what a person said at full text: each reviewer, the agreement, the settled trial.
+const slots = (own) => [...Object.entries(own.human?.[2] ?? {}), ...(own.agreed?.[2] ? [['agreed', own.agreed[2]]] : []), ...(own.agreed?.trial ? [['trial', own.agreed.trial]] : [])];
+const slotOf = (slot) => (slot === 'agreed' ? ['agreed', 2] : slot === 'trial' ? ['agreed', 'trial'] : ['human', 2, slot]);
+function put(own, slot, entry) {
+  const path = slotOf(slot); const last = path.pop();
+  let at = own;
+  for (const key of path) at = at[key] ??= {};
+  if (entry) { at[last] = entry; return; }
+  delete at[last];
+  for (const key of ['human', 'agreed']) {
+    if (own[key]?.[2] && !Object.keys(own[key][2]).length) delete own[key][2];
+    if (own[key] && !Object.keys(own[key]).length) delete own[key];
+  }
+}
+const said = (e) => !!(e?.verdict || e?.name);
+
+// Verdicts from before texts were recorded count as given on the text shown now.
+function stamp(review) {
+  for (const r of Object.values(review.records)) {
+    const version = () => textVersion(review, review.records[r.duplicateOf ?? r.id]);
+    for (const [, e] of slots(r.own ?? r)) if (said(e)) e.on ??= version();
+  }
+}
+
+// A verdict on a text that is not the record's is kept in `other`; it comes back when that text is shown again, on the
+// record whose text was judged. `stale` names who has judged another text only. Nothing a person said is deleted.
+export function retext(review) {
+  const { records } = review;
+  const rootOf = (id) => records[id].duplicateOf ?? id;
+  const shown = new Map();
+  const at = (root) => shown.get(root) ?? shown.set(root, textVersion(review, records[root])).get(root);
+  const changed = new Set();
+  for (const r of Object.values(records)) {
+    const own = r.own ?? r; const root = rootOf(r.id);
+    for (const [slot, e] of slots(own)) {
+      if (!e.on || sameText(e.on, at(root))) continue;
+      (own.other ??= []).push({ slot, e });
+      put(own, slot);
+      changed.add(root);
+    }
+  }
+  for (const r of Object.values(records)) {
+    const own = r.own ?? r;
+    for (const item of [...own.other ?? []]) {
+      const { slot, e } = item;
+      let to = r;
+      if (!sameText(e.on, at(rootOf(r.id)))) {
+        to = records[e.on.split(' ')[0]];
+        if (!to || rootOf(to.id) === rootOf(r.id) || !sameText(e.on, at(rootOf(to.id)))) continue;
+      }
+      const target = to.own ?? to;
+      const holds = slotOf(slot).reduce((o, key) => o?.[key], target);
+      // Of two on one text the newer counts; the older is kept.
+      if (said(holds) && holds.at >= e.at) {
+        if (to === r) continue;
+        (target.other ??= []).push(item);
+      } else {
+        if (said(holds)) (target.other ??= []).push({ slot, e: holds });
+        if (e.merged) e.merged = e.merged.filter((id) => records[id] && rootOf(id) === rootOf(to.id));
+        put(target, slot, e);
+        changed.add(rootOf(to.id));
+      }
+      own.other.splice(own.other.indexOf(item), 1);
+      if (!own.other.length) delete own.other;
+      changed.add(rootOf(r.id));
+    }
+  }
+  for (const root of changed) {
+    if (Object.values(records).some((c) => c.duplicateOf === root)) repool(review, root);
+    else settle(records[root]);
+  }
+  const stale = new Map();
+  for (const r of Object.values(records)) {
+    delete r.stale;
+    for (const { slot } of (r.own ?? r).other ?? []) if (slot !== 'agreed' && slot !== 'trial') (stale.get(rootOf(r.id)) ?? stale.set(rootOf(r.id), new Set()).get(rootOf(r.id))).add(slot);
+  }
+  for (const [root, who] of stale) {
+    const open = [...who].filter((w) => !records[root].human?.[2]?.[w]).sort();
+    if (open.length) records[root].stale = open;
+  }
+}
+
+// What a reply says about them: who has to judge which record again, and how.
+export function judgedOnAnother(review, list = Object.values(review.records).filter((r) => r.stale).map((r) => ({ id: r.id, reviewers: r.stale }))) {
+  if (!list.length) return {};
+  return { judgedOnAnotherText: list, judgeAgain: `these full-text verdicts were given on another text: they are kept and do not count. Each reviewer named judges again: systematic sheet ${review.topic} --pass 2 --reviewer <initials> --new, then collect and agree` };
+}
+
 // A database gave a kept record newer details: they are its own.
 export function keepOwn(old, fresh, foundBy) {
   const own = { ...old.own, ...snapshot(fresh) };
@@ -540,6 +640,7 @@ function link(review) {
 // Takes a person's answer, then merges all that is certain.
 export function dedupe(review, { merge, keepBoth, by }) {
   const { records } = review;
+  if (review.systematic) stamp(review);
   const rootOf = (id) => records[id].duplicateOf ?? id;
   const groupOf = (id) => Object.values(records).filter((r) => r.id === rootOf(id) || r.duplicateOf === rootOf(id));
   const release = (r) => { delete r.duplicateOf; delete r.duplicateWhy; };
@@ -600,6 +701,7 @@ export function dedupe(review, { merge, keepBoth, by }) {
   unstamp(records);
   for (const [id, dups] of copies) repool(review, id, dups);
   if (review.systematic) for (const r of Object.values(records)) if (!r.own) settle(r); // a pooled one is settled by repool
+  if (review.systematic) retext(review);
   link(review);
   return { certain, uncertain, large };
 }

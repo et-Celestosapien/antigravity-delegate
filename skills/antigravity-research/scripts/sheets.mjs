@@ -1,5 +1,5 @@
 // The CSV sheets people screen in: written out, read back, agreed. Only what a person typed becomes a human or agreed verdict.
-import { goesOn, otherTrial, repool, settle, side, standing, trialKey, trialState } from './duplicates.mjs';
+import { goesOn, judgedOnAnother, otherTrial, repool, sameText, settle, side, standing, textVersion, trialKey, trialState } from './duplicates.mjs';
 import { linkOf } from './research.mjs';
 import { live, toCsv } from './tables.mjs';
 
@@ -74,7 +74,8 @@ export const GEMINI = { 1: 'suggestion', 2: 'fullSuggestion' };
 // What the `sheet` column says, so that a sheet is read only as what it was written for.
 const sheetName = (review, pass, of) => `${review.topic} pass ${pass} ${of}`;
 const differ = (judged) => new Set(judged.map(([, e]) => side(e.verdict))).size > 1;
-const reviewersOf = (records, pass) => [...new Set(records.flatMap((r) => Object.keys(r.human?.[pass] ?? {})))].sort();
+// Also those whose only verdict here is on another text: they are still awaited.
+export const reviewersOf = (records, pass) => [...new Set(records.flatMap((r) => [...Object.keys(r.human?.[pass] ?? {}), ...(pass === 2 ? r.stale ?? [] : [])]))].sort();
 // The answer a record itself holds; a kept record shows its duplicates' too.
 const ownEntry = (record, pass, who) => (record.own ?? record).human?.[pass]?.[who];
 
@@ -100,8 +101,9 @@ export function screeningSheet(review, pass, { reviewer, withAi = [], onlyNew, s
   if (!records.length) return null;
   const ai = (r) => withAi.flatMap((name) => { const s = name === 'claude' ? r.claude?.[pass] : r[GEMINI[pass]]; return [s?.verdict, s?.reason]; });
   const trial = (e) => (pass === 2 ? [e] : []);
-  return sheet([['id', 'title', 'year', 'abstract', 'link', 'decision', 'reason', ...trial('trial'), ...withAi.flatMap((name) => [name, `${name} reason`]), 'sheet'],
-    ...records.map((r) => { const e = r.human?.[pass]?.[who]; return [r.id, r.title, r.year, r.abstract, linkOf(r), e?.verdict, e?.reason, ...trial(ownEntry(r, pass, who)?.trial), ...ai(r), sheetName(review, pass, who)]; })], semicolon);
+  const version = (r) => (pass === 2 ? [textVersion(review, r)] : []);
+  return sheet([['id', 'title', 'year', 'abstract', 'link', 'decision', 'reason', ...trial('trial'), ...withAi.flatMap((name) => [name, `${name} reason`]), ...trial('text version'), 'sheet'],
+    ...records.map((r) => { const e = r.human?.[pass]?.[who]; return [r.id, r.title, r.year, r.abstract, linkOf(r), e?.verdict, e?.reason, ...trial(ownEntry(r, pass, who)?.trial), ...ai(r), ...version(r), sheetName(review, pass, who)]; })], semicolon);
 }
 
 // A decision cell as typed; null and a problem when it cannot be taken.
@@ -147,7 +149,9 @@ export function readSheet(review, pass, reviewer, rows) {
     const named = pass === 2 ? ownEntry(review.records[line.id], pass, who)?.trial : '';
     if (named && !trial && line.decision) { trial = named; held ||= 'trial' in line; }
     const verdict = verdictOf({ ...line, reason }, pass, problems);
-    if (verdict !== null) decisions.push({ row: line.row, id: line.id, kept: kept.id, verdict, reason, trial, held });
+    const on = pass === 2 ? line['text version'] ?? '' : '';
+    if (verdict && pass === 2 && !/^\S+ [0-9a-f]{16}$/.test(on)) problems.push(`row ${line.row}: ${line.id}: the "text version" column is missing or changed: write a new sheet`);
+    if (verdict !== null) decisions.push({ row: line.row, id: line.id, kept: kept.id, verdict, reason, trial, held, on });
   }
   return { decisions, problems };
 }
@@ -200,13 +204,20 @@ export function collect(review, pass, reviewer, rows) {
   const members = membersOf(review);
   const at = new Date().toISOString();
   const tally = { added: 0, changed: 0, unchanged: 0, empty: 0 };
-  const keptFromBefore = []; const reopened = []; const toKept = [];
-  for (const { row, id, kept, verdict, reason, trial, held } of decisions) {
+  const keptFromBefore = []; const reopened = []; const toKept = []; const elsewhere = [];
+  for (const { row, id, kept, verdict, reason, trial, held, on } of decisions) {
     const record = review.records[kept];
     const mine = review.records[id];
     const pooled = record.human?.[pass]?.[who];
     const before = mine.human?.[pass]?.[who];
     if (!verdict) { if (before) keptFromBefore.push(id); else tally.empty++; continue; }
+    // Written on a text that is no longer the record's: kept, and nothing else follows from it.
+    if (on && !sameText(on, textVersion(review, record))) {
+      const list = ((mine.own ?? mine).other ??= []);
+      if (!list.some((x) => x.slot === who && x.e.on === on && x.e.verdict === verdict && x.e.reason === reason)) list.push({ slot: who, e: { verdict, reason, ...(trial ? { trial } : {}), at, on } });
+      elsewhere.push({ id: kept, reviewers: [who] });
+      continue;
+    }
     if (id !== kept) {
       // The row was written before the merge: taken only where it cannot contradict anything.
       const other = decisions.find((d) => d.kept === kept && d.id !== id && d.verdict && side(d.verdict) !== side(verdict));
@@ -227,7 +238,7 @@ export function collect(review, pass, reviewer, rows) {
     // A settled trial name is taken back by a new name that says otherwise, and by nothing else.
     const unnamed = renamed && members(kept).some((m) => otherTrial(m.agreed?.trial?.name, trial));
     write(id, (own) => own.human?.[pass]?.[who], (own, stamp) => {
-      ((own.human ??= {})[pass] ??= {})[who] = { verdict, reason, ...(trial ? { trial } : {}), at, ...stamp };
+      ((own.human ??= {})[pass] ??= {})[who] = { verdict, reason, ...(trial ? { trial } : {}), at, ...(on ? { on } : {}), ...stamp };
     });
     if (undone) { write(kept, agreedOf(pass), (own, stamp) => reopen(own, pass, stamp)); reopened.push(kept); }
     if (unnamed) write(kept, agreedOf('trial'), (own, stamp) => reopen(own, 'trial', stamp));
@@ -235,7 +246,7 @@ export function collect(review, pass, reviewer, rows) {
   const alone = openAlone(review, pass, write);
   if (problems.length) fail(`nothing saved: ${problems.length} problem(s): ${problems.slice(0, 20).join('; ')}`);
   return {
-    reviewer: who, pass, ...tally, keptFromBefore, reopened, ...(toKept.length ? { appliedToKept: toKept } : {}),
+    reviewer: who, pass, ...tally, ...judgedOnAnother(review, elsewhere), keptFromBefore, reopened, ...(toKept.length ? { appliedToKept: toKept } : {}),
     ...(alone.length ? { openedForSecondReviewer: { count: alone.length, ids: alone.slice(0, 20), why: 'one person had settled them alone: each is open until the second reviewer has judged it' } } : {}),
   };
 }
@@ -253,11 +264,18 @@ export function withdraw(review, pass, reviewer) {
     const theirs = (own) => !!own.human?.[pass]?.[who];
     const keys = pass === 2 ? [pass, 'trial'] : [pass];
     const named = (own, key) => !!own.agreed?.[key]?.by?.split(' + ').includes(who);
-    if (!owns.some((own) => theirs(own) || keys.some((key) => named(own, key)))) continue;
+    // Theirs on another text goes too, or it would come back with that text.
+    const past = (x) => pass === 2 && (x.slot === who || !!x.e.by?.split(' + ').includes(who));
+    if (!owns.some((own) => theirs(own) || keys.some((key) => named(own, key)) || own.other?.some(past))) continue;
     for (const own of owns) {
       for (const key of keys) {
         const agreed = own.agreed?.[key];
         if (agreed?.by && (theirs(own) || named(own, key) || agreed.merged)) reopen(own, key, {});
+      }
+      if (own.other?.some(past)) {
+        if (!theirs(own) && own.other.some((x) => x.slot === who)) answers++;
+        own.other = own.other.filter((x) => !past(x));
+        if (!own.other.length) delete own.other;
       }
       if (!theirs(own)) continue;
       delete own.human[pass][who];
@@ -321,6 +339,8 @@ export function settleRows(review, pass, rows) {
     const stale = [...new Set([...columns, ...Object.keys(answered)])].some((w) => (line[`${w.toLowerCase()} decision`] ?? '').toLowerCase() !== (answered[w]?.verdict ?? '')
       || trialKey(line[`${w.toLowerCase()} trial`]) !== trialKey(state.said[w]));
     if (stale) { no('the answers have changed since this sheet was written: run agree for a new sheet'); continue; }
+    const on = pass === 2 ? { on: textVersion(review, kept) } : {};
+    if (pass === 2 && !sameText(String(line['text version'] ?? '').includes(' ') ? line['text version'] : '- -', on.on)) { no('the text has changed since this sheet was written: run agree for a new sheet'); continue; }
     let took = false;
     if (line.decision) {
       const agreed = record.agreed?.[pass]?.verdict ? record.agreed[pass] : null;
@@ -337,7 +357,7 @@ export function settleRows(review, pass, rows) {
         if (!same) { no('the verdict here is not a disagreement: leave the decision empty and settle the trial'); continue; }
         if (state.split && !trial) { no('the reviewers name different trials: say which in the trial column'); continue; }
       } else if (agreed?.verdict !== verdict || agreed.reason !== reason || agreed.by !== by) {
-        write(line.id, agreedOf(pass), (own, stamp) => { (own.agreed ??= {})[pass] = { verdict, reason, by, settled: true, at, ...stamp }; });
+        write(line.id, agreedOf(pass), (own, stamp) => { (own.agreed ??= {})[pass] = { verdict, reason, by, settled: true, at, ...on, ...stamp }; });
         took = true;
       }
     }
@@ -345,7 +365,7 @@ export function settleRows(review, pass, rows) {
       const held = record.agreed?.trial ?? record.own?.agreed?.trial;
       if (!disputed && otherTrial(trial, state.name)) no(`the trial of ${kept.id} is not a disagreement (any more): run agree for a new sheet`);
       else if ((disputed || !state.name) && !(!state.split && trialKey(held?.name) === trialKey(trial) && held?.by === by)) {
-        write(line.id, agreedOf('trial'), (own, stamp) => { (own.agreed ??= {}).trial = { name: trial, by, settled: true, at, ...stamp }; });
+        write(line.id, agreedOf('trial'), (own, stamp) => { (own.agreed ??= {}).trial = { name: trial, by, settled: true, at, ...on, ...stamp }; });
         took = true;
       }
     }
@@ -356,7 +376,7 @@ export function settleRows(review, pass, rows) {
 }
 
 // Reasons that differ only in case, spacing or end punctuation are one, in the first one's words.
-const distinct = (reasons) => [...new Map(reasons.filter(Boolean).reverse().map((r) => [r.toLowerCase().replace(/\s+/g, ' ').replace(/[.;,!?\s]+$/, ''), r])).values()].reverse();
+export const distinct = (reasons) => [...new Map(reasons.filter(Boolean).reverse().map((r) => [r.toLowerCase().replace(/\s+/g, ' ').replace(/[.;,!?\s]+$/, ''), r])).values()].reverse();
 
 // Settles what all reviewers answered alike; returns the reply and the sheet of what they did not.
 export function agree(review, pass, { semicolon } = {}) {
@@ -380,11 +400,12 @@ export function agree(review, pass, { semicolon } = {}) {
       (fewerThanAll || (clash && !differ(judged)) ? fewer : open).push(id);
       if (agreed) write(id, agreedOf(pass), (own, stamp) => reopen(own, pass, stamp));
     } else if (!stays) {
+      const on = judged.find(([, e]) => e.on)?.[1].on;
       const next = {
-        verdict: judged.some(([, e]) => e.verdict === 'maybe') ? 'maybe' : judged[0][1].verdict,
+        ...(on ? { on } : {}), verdict: judged.some(([, e]) => e.verdict === 'maybe') ? 'maybe' : judged[0][1].verdict,
         reason: distinct(judged.map(([, e]) => e.reason)).join('; '), by: judged.map(([who]) => who).join(' + '),
       };
-      if (['verdict', 'reason', 'by'].some((k) => agreed?.[k] !== next[k])) write(id, agreedOf(pass), (own, stamp) => { (own.agreed ??= {})[pass] = { ...next, ...stamp }; });
+      if (['verdict', 'reason', 'by', 'on'].some((k) => agreed?.[k] !== next[k])) write(id, agreedOf(pass), (own, stamp) => { (own.agreed ??= {})[pass] = { ...next, ...stamp }; });
     }
     // Two trial names are settled like two verdicts, and apart from them.
     const state = pass === 2 ? trialState(members(id)) : null;
@@ -396,13 +417,14 @@ export function agree(review, pass, { semicolon } = {}) {
   const tally = Object.fromEntries(['include', 'maybe', 'exclude'].map((v) => [v, now.filter((r) => r.agreed?.[pass]?.verdict === v).length]));
   const some = (ids) => ({ count: ids.length, ids: ids.slice(0, 20) });
   const trial = (e) => (pass === 2 ? [e] : []);
-  const disagreements = listed.length ? sheet([['id', 'title', 'year', 'link', ...reviewers.flatMap((w) => [`${w} decision`, `${w} reason`, ...trial(`${w} trial`)]), 'decision', 'reason', ...trial('trial'), 'by', 'sheet'],
-    ...listed.map(({ id, said }) => { const r = review.records[id]; return [r.id, r.title, r.year, linkOf(r), ...reviewers.flatMap((w) => { const e = r.human?.[pass]?.[w]; return [e?.verdict, e?.reason, ...trial(said?.[w])]; }), '', '', ...trial(''), '', sheetName(review, pass, 'disagreements')]; })], semicolon) : null;
+  const disagreements = listed.length ? sheet([['id', 'title', 'year', 'link', ...reviewers.flatMap((w) => [`${w} decision`, `${w} reason`, ...trial(`${w} trial`)]), 'decision', 'reason', ...trial('trial'), 'by', ...trial('text version'), 'sheet'],
+    ...listed.map(({ id, said }) => { const r = review.records[id]; return [r.id, r.title, r.year, linkOf(r), ...reviewers.flatMap((w) => { const e = r.human?.[pass]?.[w]; return [e?.verdict, e?.reason, ...trial(said?.[w])]; }), '', '', ...trial(''), '', ...(pass === 2 ? [textVersion(review, r)] : []), sheetName(review, pass, 'disagreements')]; })], semicolon) : null;
   return {
     reply: {
       pass, records: records.length, reviewers: Object.fromEntries(reviewers.map((w) => [w, records.filter((r) => r.human?.[pass]?.[w]).length])),
       ...(reviewers.length === 1 ? { oneReviewer: `only ${reviewers[0]} has judged: settled by that one reviewer, and the report must say so` } : {}),
       agreed: tally, settledOnOnePerson: onOne, disagreements: some(listed.map((x) => x.id)), ...(renamed.length ? { differentTrialNames: some(renamed) } : {}), judgedByFewer: some(fewer),
+      ...(pass === 2 ? judgedOnAnother(review) : {}),
       kappa: reviewers.length === 2 ? kappa(records, pass, reviewers) : `Cohen's kappa is for two reviewers, not ${reviewers.length}`,
     },
     disagreements,

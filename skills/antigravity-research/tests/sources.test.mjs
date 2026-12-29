@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { textVersion } from '../scripts/duplicates.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const fixture = (name) => readFileSync(here(`fixtures/${name}`), 'utf8');
@@ -278,8 +279,8 @@ test('no limit of 30 in a systematic review, and links for records with no paper
   await s.search('trials');
   const ids = Object.keys(s.state().records);
   for (const pass of ['1', '2']) {
-    const rows = ids.map((id) => `${id},include,,a pass ${pass} AB\n`).join('');
-    for (const args of [['collect', 'a', '--reviewer', 'ab', '--file', s.file('d.csv', `id,decision,reason,sheet\n${rows}`)], ['agree', 'a']]) {
+    const rows = ids.map((id) => `${id},include,,${textVersion({ topic: 'a' }, s.state().records[id])},a pass ${pass} AB\n`).join(''); // nothing fetched
+    for (const args of [['collect', 'a', '--reviewer', 'ab', '--file', s.file('d.csv', `id,decision,reason,text version,sheet\n${rows}`)], ['agree', 'a']]) {
       const r = await s.systematic([...args, '--pass', pass]);
       assert.equal(r.code, 0, r.err);
     }

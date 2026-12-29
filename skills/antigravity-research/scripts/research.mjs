@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
-import { findDuplicates, goesOn, keepOwn, repool, textFile } from './duplicates.mjs';
+import { findDuplicates, goesOn, judgedOnAnother, keepOwn, repool, retext, textFile } from './duplicates.mjs';
 import { confirm, fullText, linked, search, openText } from './europepmc.mjs';
 import { openJudgements } from './judgements.mjs';
 import { notSystematic } from './prisma.mjs';
@@ -97,7 +97,7 @@ function locked(topic, work) {
     if (Date.now() > end) {
       rmSync(mine, { recursive: true, force: true });
       const [pid, , host] = held?.split('~') ?? [];
-      fail(`${pid ? `process ${pid} on ${host}` : 'another command'} is still writing ${folder(topic)}: run this one again once it has ended; if no research command is running there, delete ${lock}`);
+      fail(`${host ? `process ${pid} on ${host}` : 'another command'} is still writing ${folder(topic)}: run this one again once it has ended; if no research command is running there, delete ${lock}`);
     }
   }
   try { return work(); } finally { release(owner); }
@@ -110,6 +110,7 @@ export const update = (topic, change) => locked(topic, () => {
   const before = read();
   const review = load(topic);
   const result = change(review);
+  if (review.systematic) retext(review);
   if (read() !== before) fail(`${file} changed while this command worked, nothing was saved: run it again`);
   save(review);
   return result;
@@ -449,8 +450,8 @@ async function fetchPapers(topic, o) {
         if (!own.notRetrieved) own.unmarked = { text: own.text ?? null, imageTables: own.imageTables ?? 0 };
         Object.assign(own, { text: 'none', imageTables: 0, notRetrieved: true });
       });
-      rmSync(formFile(topic, paper.id), { force: true });
-      return { notRetrieved: paper.id, title: paper.title, undo: `research fetch ${topic} --paper ${paper.id}` };
+      const aside = setAside(formFile(topic, paper.id));
+      return { ...(aside ? { extractionSetAside: aside } : {}), notRetrieved: paper.id, title: paper.title, undo: `research fetch ${topic} --paper ${paper.id}` };
     });
   }
   // The mark may sit on a duplicate: each gets back what it had before, and the fetch below asks about the records as they are now.
@@ -473,22 +474,26 @@ async function fetchPapers(topic, o) {
     if (type !== '.pdf' && type !== '.txt') fail('--file must be a .pdf or .txt');
     const text = type === '.pdf' ? pdfText(o.file) : readFileSync(o.file, 'utf8');
     if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
-    update(topic, (now) => {
+    const aside = update(topic, (now) => {
       // A form made from the earlier file would count as finished.
       const shown = file(now.records[record.id]);
-      if (!existsSync(shown) || readFileSync(shown, 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
+      const moved = !existsSync(shown) || readFileSync(shown, 'utf8') !== text ? setAside(formFile(topic, record.id)) : '';
       writeFileSync(join(dir, `${record.id}.txt`), text);
       setText(now, record.id, (own) => {
         Object.assign(own, { text: 'pdf', imageTables: 0 });
         delete own.notRetrieved; delete own.unmarked;
       });
+      return moved;
     });
+    const now = load(topic);
+    const stale = now.records[record.id].stale;
+    const again = { ...(aside ? { extractionSetAside: aside } : {}), ...judgedOnAnother(now, stale ? [{ id: record.id, reviewers: stale }] : []) };
     // A note, not a refusal: a PDF text layer can be poor.
     const plain = (s) => words(s.normalize('NFKD').replace(/\p{M}/gu, '')).filter((w) => w.length >= 4);
     const head = new Set(plain(text.slice(0, 5000)));
     const title = plain(record.title);
     const other = title.filter((w) => !head.has(w)).length > title.length / 2;
-    return { stored: record.id, characters: text.length, ...(other ? { note: `most words of the title are not near the start of the file: check that this file is ${record.id}, "${record.title}"` } : {}) };
+    return { stored: record.id, characters: text.length, ...again, ...(other ? { note: `most words of the title are not near the start of the file: check that this file is ${record.id}, "${record.title}"` } : {}) };
   }
 
   const done = { full: [], abstract: [], none: [], pdf: [], missingTables: [], failed: [] };
@@ -527,7 +532,7 @@ async function fetchPapers(topic, o) {
         const content = full?.text ?? `${paper.title}\n${paper.abstract}`;
         const own = join(dir, `${paper.id}.txt`);
         // A form made from the earlier text would count as finished.
-        if (existsSync(file(paper)) && readFileSync(file(paper), 'utf8') !== content) rmSync(formFile(topic, paper.id), { force: true });
+        if (existsSync(file(paper)) && readFileSync(file(paper), 'utf8') !== content) setAside(formFile(topic, paper.id));
         writeFileSync(own, content);
       }
       return setText(now, paper.id, (own) => Object.assign(own, { text, imageTables: full?.imageTables ?? 0 }));
@@ -583,6 +588,14 @@ async function websearch(topic) {
 
 const paperFile = (topic, record) => join(folder(topic), 'papers', textFile(record));
 const formFile = (topic, id) => join(folder(topic), 'extract', `${id}.json`);
+// A form that no longer counts may hold corrections made by hand: renamed, never deleted.
+export function setAside(file) {
+  if (!existsSync(file)) return '';
+  let n = 1;
+  while (existsSync(`${file}.old-${n}`)) n++;
+  renameSync(file, `${file}.old-${n}`);
+  return `${file}.old-${n}`;
+}
 const readable = (review) => live(review).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
 function paperOf(topic, record) {
   if (!existsSync(paperFile(topic, record))) fail('the paper text is missing: run fetch again');

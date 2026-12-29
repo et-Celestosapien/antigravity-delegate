@@ -144,6 +144,13 @@ test('a reason changed after agree is never published', () => {
   assert.throws(() => counts(three), /--pass 2 --reviewer <initials> --new.*R1/);
 });
 
+test('two reasons that differ only in case or a full stop do not block the report (P2)', () => {
+  const r = review([rec('R1', { two: 'exclude', why: 'wrong design' })]);
+  r.records.R1.human[2].AB.reason = 'Wrong design.';
+  r.records.R1.agreed[2].reason = 'Wrong design.';
+  assert.doesNotThrow(() => counts(r));
+});
+
 test('a web hit counts once, also unmatched first and confirmed later, or unmatched again', () => {
   const later = rec('R1', { two: 'include', sources: ['web search'], doi: '10.1/x' });
   const miss = { title: 'Nowhere to be found', doi: '', pmid: '', reason: 'no database record' };

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // What a systematic review needs beyond research.mjs, on the same folder and review.json.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
-import { dedupe, textFile } from './duplicates.mjs';
+import { dedupe, judgedOnAnother, textFile } from './duplicates.mjs';
 import * as judgements from './judgements.mjs';
 import { REPORT_FILES, buildReport, kindOf } from './prisma.mjs';
-import { add, gather, lanes, load, peopleBegan, protocolFirst, screeningBegan, stillOpen, today, update } from './research.mjs';
+import { add, gather, lanes, load, peopleBegan, protocolFirst, screeningBegan, setAside, stillOpen, today, update } from './research.mjs';
 import { GEMINI, agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows, withdraw } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
 import { status } from './status.mjs';
@@ -143,13 +143,14 @@ const whole = (r) => r.text === 'full' || r.text === 'pdf';
 function texts(review, before) {
   const t = review.topic;
   const records = Object.values(review.records);
-  const out = { markRemoved: [], otherTexts: [], judgedOnAnotherText: [] };
+  const out = { markRemoved: [], otherTexts: [], extractionSetAside: [] };
   for (const r of records) {
     if (r.duplicateOf) continue;
     const was = before.get(r.id);
     const shown = paperText(t, textFile(r));
     // A form made from the earlier text would count as finished.
-    if (was.shown && was.shown !== shown) rmSync(join('research', t, 'extract', `${r.id}.json`), { force: true });
+    const aside = was.shown && was.shown !== shown ? setAside(join('research', t, 'extract', `${r.id}.json`)) : '';
+    if (aside) out.extractionSetAside.push(aside);
     const members = [{ ...(r.own ?? r), id: r.id }, ...records.filter((c) => c.duplicateOf === r.id)];
     if (!r.notRetrieved && members.some((m) => before.get(m.id).marked)) {
       out.markRemoved.push({ id: r.id, why: `${whole(r) ? `there is a full text (research/${t}/papers/${textFile(r)})` : 'there are full-text verdicts'}: the "not retrieved" mark no longer counts`, ...(r.text ? {} : { next: `research fetch ${t}` }) });
@@ -157,22 +158,19 @@ function texts(review, before) {
     if (members.length < 2 || !whole(r)) continue;
     const others = members.filter((m) => whole(m) && paperText(t, `${m.id}.txt`) !== shown).map((m) => `research/${t}/papers/${m.id}.txt`);
     if (others.length) out.otherTexts.push({ id: r.id, used: `research/${t}/papers/${textFile(r)}`, alsoKept: [...new Set(others)] });
-    // An answer given after the merge (`merged`) saw the text now shown.
-    for (const m of members) {
-      const reviewers = Object.entries(m.human?.[2] ?? {}).filter(([, e]) => !e.merged).map(([who]) => who).sort();
-      if (reviewers.length && !(whole(m) && paperText(t, `${m.id}.txt`) === shown)) out.judgedOnAnotherText.push({ id: r.id, judgedOn: m.id, reviewers });
-    }
   }
-  return {
-    ...Object.fromEntries(Object.entries(out).filter(([, list]) => list.length)),
-    ...(out.judgedOnAnotherText.length ? { judgeAgainWhy: `these full-text verdicts were given before the merge, on another text than the one now used, and still count: to judge the new text, systematic withdraw ${t} --pass 2 --reviewer <initials> --yes, then sheet --new, collect and agree` } : {}),
-  };
+  // Who judged a record's text before and no longer counts for it: their verdict was on another text.
+  const lost = records.filter((r) => !r.duplicateOf).flatMap((r) => {
+    const reviewers = [...new Set([...r.stale ?? [], ...before.get(r.id).judged.filter((who) => !r.human?.[2]?.[who])])].sort();
+    return reviewers.length ? [{ id: r.id, reviewers }] : [];
+  });
+  return { ...Object.fromEntries(Object.entries(out).filter(([, list]) => list.length)), ...judgedOnAnother(review, lost) };
 }
 
 function duplicates(topic, o) {
   opened(topic);
   return update(topic, (review) => {
-    const before = new Map(Object.values(review.records).map((r) => [r.id, { shown: paperText(topic, textFile(r)), marked: !!r.notRetrieved }]));
+    const before = new Map(Object.values(review.records).map((r) => [r.id, { shown: paperText(topic, textFile(r)), marked: !!r.notRetrieved, judged: r.duplicateOf ? [] : Object.keys(r.human?.[2] ?? {}) }]));
     const { certain, uncertain, large } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'], by: o.reviewer === undefined ? undefined : initials(o.reviewer) });
     const changed = texts(review, before);
     const records = Object.values(review.records);

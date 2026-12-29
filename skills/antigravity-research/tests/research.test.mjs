@@ -621,6 +621,14 @@ test('a lock is taken only from a process that is gone, however old it is', asyn
   assert.equal(s.state().searches.length, 3);
 });
 
+test('a cut-off lock owner name is not read as a process on "undefined"', async (t) => {
+  const s = await filled(t);
+  const lock = join(s.root, 'research', 'a', 'review.lock');
+  mkdirSync(lock); writeFileSync(join(lock, '123'), '');
+  const r = await s.run(['search', 'a', '--query', 'all']);
+  assert.match(r.err, /another command is still writing/);
+});
+
 test('a save never writes over a review file that changed since it was read', async (t) => {
   const s = await filled(t);
   const code = `import { readFileSync, writeFileSync } from 'node:fs';

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -320,15 +320,61 @@ test('merge: a "not retrieved" mark on the copy that is not kept survives, and t
 test('merge: the copy\'s supplied PDF becomes the text, verdicts on the abstract are named, and the undo restores both', async (t) => {
   const s = await twins(t);
   await s.ok(s.research('fetch', 'a'));
-  await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text');
   for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
   await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const attached = (await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text')).json;
+  assert.deepEqual(attached.judgedOnAnotherText, [{ id: 'MED-3', reviewers: ['AB', 'CD'] }]);
   const done = await s.merge();
   assert.deepEqual([s.rec('MED-1').text, s.text('MED-1')], ['pdf', 'Aspirin in pregnancy, whole text']);
-  assert.deepEqual(done.judgedOnAnotherText, [{ id: 'MED-1', judgedOn: 'MED-1', reviewers: ['AB', 'CD'] }]);
-  assert.equal((await s.ok(s.systematic('report', 'a'))).json.counts.abstractOnly, 1); // MED-2 only
+  // P1: the verdicts were given on the abstract, so they are not full-text assessment.
+  assert.deepEqual(done.judgedOnAnotherText, [{ id: 'MED-1', reviewers: ['AB', 'CD'] }]);
+  assert.match(done.judgeAgain, /sheet a --pass 2 .*--new.*collect.*agree/);
+  assert.equal(s.rec('MED-1').status, 'candidate');
+  assert.match((await s.systematic('report', 'a')).err, /pass 2/);
+  assert.match(JSON.stringify((await s.status()).steps), /judged on another text/);
   await s.part();
   assert.deepEqual([s.rec('MED-1').text, s.rec('MED-1').textFrom, s.text('MED-1'), s.rec('MED-3').text], ['abstract', undefined, 'Zinc for colds in adults\nAbstract 1.', 'pdf']);
+  assert.deepEqual([Object.keys(s.rec('MED-1').human[2]), s.rec('MED-1').status], [['AB', 'CD'], 'included']);
+});
+
+test('keep-both: verdicts given after the merge on the copy\'s PDF go back to the copy (K1)', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text');
+  await s.merge();
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const done = (await s.part()).json;
+  assert.deepEqual(done.judgedOnAnotherText, [{ id: 'MED-1', reviewers: ['AB', 'CD'] }]);
+  assert.deepEqual([s.rec('MED-1').human?.[2], s.rec('MED-1').status], [undefined, 'candidate']);
+  assert.deepEqual([Object.keys(s.rec('MED-3').human[2]), s.rec('MED-3').agreed[2].verdict, s.rec('MED-3').status], [['AB', 'CD'], 'include', 'included']);
+  assert.match((await s.systematic('report', 'a')).err, /pass 2.*MED-1/);
+});
+
+test('a sheet written before the text changed is not taken as judged', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  const made = (await s.ok(s.systematic('sheet', 'a', '--pass', '2', '--reviewer', 'AB'))).json;
+  const rows = parseCsv(readFileSync(join(s.root, made.sheet)));
+  for (const row of rows.slice(1)) row[rows[0].indexOf('decision')] = 'include';
+  const sheet = s.file('old.csv', toCsv(rows));
+  await s.attach('MED-1', 'late.txt', 'Zinc for colds in adults, whole text');
+  const r = (await s.ok(s.systematic('collect', 'a', '--pass', '2', '--reviewer', 'AB', '--file', sheet))).json;
+  assert.deepEqual(r.judgedOnAnotherText, [{ id: 'MED-1', reviewers: ['AB'] }]);
+  assert.deepEqual([s.rec('MED-1').human?.[2], Object.keys(s.rec('MED-2').human[2])], [undefined, ['AB']]);
+  // Withdrawn, the kept answer goes too.
+  await s.ok(s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'AB', '--yes'));
+  assert.ok(!s.raw().includes('"stale"'));
+});
+
+test('a form set aside by a new text is kept, hand corrections and all', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  mkdirSync(join(s.dir, 'extract'), { recursive: true });
+  writeFileSync(join(s.dir, 'extract', 'MED-1.json'), 'corrected by hand');
+  await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text');
+  const done = await s.merge();
+  assert.equal(readFileSync(join(s.root, done.extractionSetAside[0]), 'utf8'), 'corrected by hand');
 });
 
 test('merge: two different supplied texts are both kept and named; a text attached afterwards stays', async (t) => {
@@ -448,4 +494,29 @@ test('amend: AI suggestions alone are not called screening; a reviewer\'s sheet 
   assert.doesNotMatch(early.note, /screening had already begun/);
   await s.ok(s.systematic('sheet', 'a', '--pass', '1', '--reviewer', 'AB'));
   assert.equal((await amend('three')).afterScreening, true);
+});
+
+test('verdicts from before texts were recorded count, until a merge changes the text', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(JSON.parse(s.raw(), (k, v) => (k === 'on' ? undefined : v))));
+  assert.equal((await s.ok(s.systematic('report', 'a'))).json.counts.reports, 3);
+  // The copy was never judged, so only the merge can move the kept record's text away from what was judged.
+  const state = s.state(); delete state.records['MED-3'].human[2]; delete state.records['MED-3'].agreed[2];
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(state));
+  await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text');
+  const done = await s.merge();
+  assert.deepEqual([s.rec('MED-1').human?.[2], s.rec('MED-1').status], [undefined, 'candidate']);
+  assert.deepEqual(done.judgedOnAnotherText, [{ id: 'MED-1', reviewers: ['AB', 'CD'] }]);
+});
+
+test('report: reasons that differ only in case or a full stop are one (P2)', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  await s.judge(2, 'AB', 'exclude', 'Wrong design.');
+  await s.judge(2, 'CD', 'exclude', 'wrong design');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  await s.ok(s.systematic('report', 'a'));
 });

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dedupe, findDuplicates } from '../scripts/duplicates.mjs';
+import { dedupe, findDuplicates, textVersion } from '../scripts/duplicates.mjs';
 import { parseExport } from '../scripts/sources.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -369,9 +369,10 @@ function sandbox(t) {
   // One person's sheets for both passes: { id, include, reason }.
   const decide = async (decisions) => {
     for (const [pass, list] of [[1, decisions], [2, decisions.filter((d) => d.include)]]) {
-      const rows = list.map((d) => `${d.id},${d.include ? 'include' : 'exclude'},${d.reason ?? ''},a pass ${pass} AB\n`).join('');
+      const version = (id) => textVersion({ topic: 'a' }, state().records[id]); // nothing fetched
+      const rows = list.map((d) => `${d.id},${d.include ? 'include' : 'exclude'},${d.reason ?? ''},${version(d.id)},a pass ${pass} AB\n`).join('');
       if (!rows) continue;
-      for (const args of [['collect', 'a', '--pass', `${pass}`, '--reviewer', 'ab', '--file', file('d.csv', `id,decision,reason,sheet\n${rows}`)], ['agree', 'a', '--pass', `${pass}`]]) {
+      for (const args of [['collect', 'a', '--pass', `${pass}`, '--reviewer', 'ab', '--file', file('d.csv', `id,decision,reason,text version,sheet\n${rows}`)], ['agree', 'a', '--pass', `${pass}`]]) {
         const r = await systematic(args);
         assert.equal(r.code, 0, r.err);
       }
@@ -453,6 +454,8 @@ test('dedupe: a duplicate is out of every list, count and table, and a later sea
   await s.decide([{ id: other, include: false, reason: 'not heart failure' }]);
   assert.equal((await s.research(['fetch', 'a'])).code, 0);
   assert.equal((await s.research(['fetch', 'a', '--paper', E, '--file', s.file('p.txt', 'text')])).code, 1);
+  // The abstract fetched now is not the one judged before the database changed it: judged again.
+  await s.decide([{ id: P, include: true }]);
   await s.research(['tables', 'a']);
   const dir = join(s.root, 'research', 'a');
   assert.ok(!readFileSync(join(dir, 'references.md'), 'utf8').includes('[2]'));
@@ -564,12 +567,13 @@ test('dedupe: --keep-both gives back the decision a retracted copy took', async 
   await s.imported('PubMed', PM);
   await s.imported('Embase', EMB);
   const agreed = { verdict: 'include', reason: '', by: 'AB' };
-  s.edit((state) => { for (const r of Object.values(state.records)) Object.assign(r, { agreed: { 1: agreed, 2: agreed }, status: 'included', decidedBy: 'AB' }); Object.assign(state.records[E], { retracted: true, status: 'excluded', reason: 'retracted' }); });
+  s.edit((state) => { for (const r of Object.values(state.records)) Object.assign(r, { agreed: { 1: agreed, 2: agreed }, status: 'included', decidedBy: 'AB' }); for (const r of Object.values(state.records)) r.abstract = ''; Object.assign(state.records[E], { retracted: true, status: 'excluded', reason: 'retracted' }); });
   const before = s.state().records;
   await s.dedupe();
   assert.deepEqual([s.state().records[P].status, s.state().records[P].reason], ['excluded', 'retracted']);
   await s.dedupe('--keep-both', `${P},${E}`);
-  assert.deepEqual(s.state().records, before);
+  // The merge recorded which text each had been given on; nothing else differs.
+  assert.deepEqual(JSON.parse(JSON.stringify(s.state().records, (k, v) => (k === 'on' ? undefined : v))), before);
 });
 
 test('dedupe: uncertain pairs show authors and type, large groups are named in the reply and the file', async (t) => {

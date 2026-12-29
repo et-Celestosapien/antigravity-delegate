@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dedupe } from '../scripts/duplicates.mjs';
+import { dedupe, textVersion } from '../scripts/duplicates.mjs';
 import { agree, collect, decoded, parseCsv, settleRows } from '../scripts/sheets.mjs';
 import { toCsv } from '../scripts/tables.mjs';
 
@@ -581,7 +581,7 @@ test('random merge, judge, settle, separate and merge again against a simple mod
   const counts = { judged: 0, refused: 0, separated: 0, opposed: 0, pass2: 0, verdicts: 0, trials: 0, opened: 0, splits: 0 };
   for (let run = 0; run < 4000; run++) {
     let review = { topic: 'r', systematic: true, answers: [], records: Object.fromEntries(IDS.map((id, i) => [id, {
-      id, pmid: id.slice(4), title: `Report ${'abcd'[i].repeat(5)} number ${i}`, year: '2022', authors: `Name${i} A`, journal: '', doi: '', pmcid: '',
+      id, pmid: id.slice(4), title: 'One report under one text', year: '2022', authors: `Name${i} A`, journal: '', doi: '', pmcid: '',
       abstract: '', pubTypes: [], openAccess: false, retracted: false, trialIds: [], foundBy: [], sources: [], status: 'candidate', reason: '', group: '',
     }])) };
     const root = (id) => review.records[id].duplicateOf ?? id;
@@ -645,7 +645,7 @@ test('random merge, judge, settle, separate and merge again against a simple mod
         const name = pass === 2 ? typed || (named[key] ?? '') : '';
         const unchanged = (x === kept ? shown?.verdict : said[`${x} ${pass} ${who}`]) === verdict && (pass === 1 || name === (named[key] ?? ''));
         const reason = pass === 2 && verdict === 'exclude' ? 'r' : '';
-        const done = command(() => collect(review, pass, who, [['id', 'decision', 'reason', 'trial', 'sheet'], [x, verdict, reason, typed, `r pass ${pass} ${who}`]]));
+        const done = command(() => collect(review, pass, who, [['id', 'decision', 'reason', 'trial', 'text version', 'sheet'], [x, verdict, reason, typed, textVersion(review, review.records[kept]), `r pass ${pass} ${who}`]]));
         if (!done) continue;
         counts.judged++; if (pass === 2) counts.pass2++;
         counts.opened += done.openedForSecondReviewer?.count ?? 0;
@@ -758,13 +758,13 @@ test('pass 2: the trial a person names is the group, differing names are a disag
   await s.judge(1, 'cd', { [A]: 'include', [B]: 'include', [C]: 'include', [D]: 'exclude' });
   await s.agree(1);
   const made = (await s.sheet(2, 'ab')).json.sheet;
-  assert.deepEqual(s.rowsOf(made)[0].slice(5), ['decision', 'reason', 'trial', 'sheet']);
+  assert.deepEqual(s.rowsOf(made)[0].slice(5), ['decision', 'reason', 'trial', 'text version', 'sheet']);
   await s.judge(2, 'ab', { [A]: { decision: 'include', trial: 'DELIVER' }, [B]: { decision: 'include', trial: 'DELIVER' }, [C]: { decision: 'include', trial: 'nct 01234567' } });
   await s.judge(2, 'cd', { [A]: { decision: 'include', trial: 'Emperor' }, [B]: 'include', [C]: { decision: 'include', trial: 'NCT01234567' } });
   const r = await s.agree(2);
   assert.deepEqual(r.disagreements.ids, [A], JSON.stringify(r));
   assert.deepEqual([B, C].map((id) => [s.records()[id].group, s.records()[id].groupBy]), [['DELIVER', 'person'], ['NCT01234567', 'person']]);
-  assert.deepEqual(s.rowsOf(r.sheet)[0].slice(4), ['AB decision', 'AB reason', 'AB trial', 'CD decision', 'CD reason', 'CD trial', 'decision', 'reason', 'trial', 'by', 'sheet']);
+  assert.deepEqual(s.rowsOf(r.sheet)[0].slice(4), ['AB decision', 'AB reason', 'AB trial', 'CD decision', 'CD reason', 'CD trial', 'decision', 'reason', 'trial', 'by', 'text version', 'sheet']);
   const unsaid = await s.systematic('agree', 'a', '--pass', '2', '--file', s.filled(r.sheet, { [A]: { decision: 'include', by: 'ab' } }));
   assert.match(unsaid.err, /different trials: say which/);
   await s.agree(2, s.filled(r.sheet, { [A]: { decision: 'include', trial: 'DELIVER', by: 'ab' } }));
@@ -777,10 +777,19 @@ test('pass 2: the trial a person names is the group, differing names are a disag
   assert.deepEqual([s.records()[A].group, s.records()[A].groupBy], ['Emperor', 'person']); // the name CD typed is left
 });
 
+// Verdicts pool across copies only where both were given on one text, so both get the same file first.
+async function sameFile(s, ...ids) {
+  await s.judge(1, 'ab', { [A]: ['exclude', 'x'] });
+  await s.agree(1);
+  s.file('one.txt', 'the one paper');
+  for (const id of ids) assert.equal((await s.research('fetch', 'a', '--paper', id, '--file', 'one.txt')).code, 0);
+}
+
 test('trials: a settlement made on a duplicate is not copied to the kept record', async (t) => {
   const { s, K, E } = await twins(t);
   await s.judge(1, 'ab', { [K]: 'include', [E]: 'include' });
   await s.agree(1);
+  await sameFile(s, K, E);
   await s.judge(2, 'ab', { [K]: 'include', [E]: 'include' });
   await s.judge(2, 'cd', { [E]: ['exclude', 'no'] });
   const asked = await s.agree(2);
@@ -800,6 +809,7 @@ test('trials: two names across merged records are a disagreement, one name alone
     const { s, K, E } = await twins(t);
     await s.judge(1, 'ab', { [K]: 'include', [E]: 'include' });
     await s.agree(1);
+    await sameFile(s, K, E);
     await s.judge(2, 'ab', { [K]: { decision: 'include', trial: onK }, [E]: { decision: 'include', trial: onE } });
     await s.agree(2);
     await s.systematic('dedupe', 'a', '--merge', `${K},${E}`);

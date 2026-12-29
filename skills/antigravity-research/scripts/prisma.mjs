@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { findDuplicates, goesOn, trialKey } from './duplicates.mjs';
 import { biasState, bodies, draftId, gradeJudged, openSummary, outcomesOf, trialsOf } from './judgements.mjs';
-import { agree, atPass } from './sheets.mjs';
+import { agree, atPass, distinct } from './sheets.mjs';
 import { live, toCsv, verified } from './tables.mjs';
 
 function fail(message) { throw new Error(message); }
@@ -39,6 +39,8 @@ export function* waiting(review) {
     if (!wanted.length) continue;
     const judged = (r) => Object.keys(r.human?.[pass] ?? {}).length;
     const unjudged = wanted.filter((r) => !judged(r)).map((r) => r.id);
+    const past = pass === 2 ? wanted.filter((r) => r.stale).map((r) => r.id) : [];
+    if (past.length) yield { step, text: `judged on another text, those reviewers judge again (systematic sheet ${t} --pass 2 --reviewer <initials> --new, collect, then agree): ${some(past)}` };
     if (unjudged.length) { yield { step, text: `undecided at pass ${pass} (systematic sheet ${t} --pass ${pass} --reviewer <initials> --new, collect, then agree): ${some(unjudged)}` }; continue; }
     const copy = structuredClone(review);
     const { reply } = agree(copy, pass);
@@ -56,7 +58,7 @@ export function* waiting(review) {
       const reworded = excluded.filter((r) => r.agreed[2].reason !== copy.records[r.id].agreed[2].reason).map((r) => r.id);
       if (reworded.length) yield { step, text: `the agreement of pass 2 is not up to date, a reason changed: run systematic agree ${t} --pass 2: ${some(reworded)}` };
       // agree keeps an agreement of two while a further reviewer has judged only some records.
-      const typed = (r) => [...new Set(r.agreed[2].by.split(' + ').map((w) => r.human?.[2]?.[w]?.reason).filter(Boolean))].join('; ');
+      const typed = (r) => distinct(r.agreed[2].by.split(' + ').map((w) => r.human?.[2]?.[w]?.reason)).join('; ');
       const held = excluded.filter((r) => !r.agreed[2].settled && typed(r) !== r.agreed[2].reason).map((r) => r.id);
       if (held.length) yield { step, text: `a reason changed since it was agreed, and agree keeps the old one until every reviewer has judged it (systematic sheet ${t} --pass 2 --reviewer <initials> --new, collect, then agree): ${some(held)}` };
       const split = (reply.differentTrialNames?.ids ?? []).filter((id) => review.records[id].status === 'included');

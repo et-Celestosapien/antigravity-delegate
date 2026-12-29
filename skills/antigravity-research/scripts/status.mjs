@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { bodies, biasCommand, biasState, gradeJudged, outcomesOf, trialsOf } from './judgements.mjs';
 import { buildReport, databaseKey, kindOf, waiting, wantedAt } from './prisma.mjs';
 import { gather, load, stillOpen, SEE_CUT } from './research.mjs';
-import { GEMINI, agree, atPass } from './sheets.mjs';
+import { GEMINI, agree, atPass, reviewersOf } from './sheets.mjs';
 import { live } from './tables.mjs';
 import { findDuplicates } from './duplicates.mjs';
 
@@ -32,7 +32,7 @@ function screeningStep(review, pass) {
   // At full text only what was fetched (or already judged) is asked for; the rest waits under "full texts".
   const wanted = wantedAt(review, pass).filter((r) => pass === 1 || r.text || r.human?.[2]);
   if (!wanted.length) return { done: 'nothing to judge yet', waiting: [] };
-  const reviewers = [...new Set(records.flatMap((r) => Object.keys(r.human?.[pass] ?? {})))].sort();
+  const reviewers = reviewersOf(records, pass);
   const sheet = (who, onlyNew) => `systematic sheet ${t} --pass ${pass} --reviewer ${who}${onlyNew ? ' --new' : ''}, then systematic collect ${t} --pass ${pass} --reviewer ${who} --file <the filled sheet>`;
   const todo = [];
   let done = `${wanted.length} records`;
@@ -40,9 +40,13 @@ function screeningStep(review, pass) {
   const open = wanted.filter((r) => !stored(review, r));
   if (!reviewers.length) todo.push({ who: 'two reviewers', what: `each judges ${wanted.length} record(s), without seeing the other's answers`, run: sheet('<initials>') });
   if (reviewers.length) {
+    const past = (who) => {
+      const ids = pass === 2 ? wanted.filter((r) => r.stale?.includes(who)).map((r) => r.id) : [];
+      return ids.length ? `; of these judged on another text: ${some(ids)}` : '';
+    };
     for (const who of reviewers) {
       const missing = wanted.filter((r) => !r.human?.[pass]?.[who]).map((r) => r.id);
-      if (missing.length) todo.push({ who, what: `${missing.length} record(s) not judged: ${some(missing)}`, run: sheet(who, true) });
+      if (missing.length) todo.push({ who, what: `${missing.length} record(s) not judged: ${some(missing)}${past(who)}`, run: sheet(who, true) });
     }
     done += `; judged: ${reviewers.map((w) => `${w} ${wanted.filter((r) => r.human?.[pass]?.[w]).length} of ${wanted.length}`).join(', ')}`;
     // What agree would do today, on a copy.
