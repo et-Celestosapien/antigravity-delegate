@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 
 // What a kept record can receive from its duplicates. `own` holds its own values, so a merge can be undone.
 const KEYS = ['pmid', 'pmcid', 'doi', 'abstract', 'openAccess', 'retracted', 'authors', 'journal', 'year', 'pubTypes', 'trialIds', 'foundBy', 'sources', 'human', 'agreed'];
-const snapshot = (r) => structuredClone(Object.fromEntries(KEYS.filter((k) => k in r).map((k) => [k, r[k]])));
+// The state of a record's text: which text it has, the "not retrieved" mark, and `textFrom`, the duplicate whose file is read.
+const TEXT = ['text', 'imageTables', 'notRetrieved', 'unmarked', 'textFrom'];
+const snapshot = (r) => structuredClone({ ...Object.fromEntries([...KEYS, ...TEXT].filter((k) => k in r).map((k) => [k, r[k]])), text: r.text ?? null });
+// Where the text a record shows is kept, in papers/.
+export const textFile = (r) => `${r.textFrom ?? r.id}.txt`;
 const union = (a, b) => [...new Set([...a, ...b])];
 
 // A title or name without markup, Latin and Greek accents and case.
@@ -463,8 +467,24 @@ function unstamp(records) {
 function restore(r) {
   delete r.conflict;
   if (!r.own) return;
-  for (const k of KEYS) { if (k in r.own) r[k] = r.own[k]; else delete r[k]; }
+  // Merged before the text state was kept in `own`: what the record holds is its own.
+  const keys = 'text' in r.own ? [...KEYS, ...TEXT] : KEYS;
+  for (const k of keys) { if (k in r.own) r[k] = r.own[k]; else delete r[k]; }
   delete r.own;
+}
+
+const WHOLE = { pdf: 2, full: 1 };
+// The best whole text of any of them, a supplied one first, the kept record's own on a tie. A "not retrieved" mark holds
+// while none has a whole text and nobody has judged one.
+function poolText(kept, dups) {
+  const best = dups.reduce((a, b) => ((WHOLE[b.text] ?? 0) > (WHOLE[a.text] ?? 0) ? b : a), kept);
+  const judged = [kept.own, ...dups].some((m) => m.human?.[2] || m.agreed?.[2]);
+  if (WHOLE[best.text]) {
+    if (best !== kept) Object.assign(kept, { text: best.text, imageTables: best.imageTables ?? 0, textFrom: best.id });
+    delete kept.notRetrieved;
+  } else if (![kept, ...dups].some((m) => m.notRetrieved)) return;
+  else if (!judged) Object.assign(kept, { text: 'none', imageTables: 0, notRetrieved: true });
+  else if (kept.notRetrieved) { delete kept.notRetrieved; kept.text = null; }
 }
 
 // The kept record as its own values plus what its duplicates have, computed afresh.
@@ -483,7 +503,7 @@ export function repool(review, id, copies = Object.values(review.records).filter
     kept.retracted ||= d.retracted;
     for (const k of ['pubTypes', 'trialIds', 'foundBy']) kept[k] = union(kept[k], d[k]);
   }
-  if (dups.length) poolDecisions(kept, dups);
+  if (dups.length) { poolDecisions(kept, dups); poolText(kept, dups); }
   if (review.systematic) settle(kept, dups.length ? [{ id, ...kept.own }, ...dups] : [kept]);
 }
 
@@ -491,6 +511,8 @@ export function repool(review, id, copies = Object.values(review.records).filter
 export function keepOwn(old, fresh, foundBy) {
   const own = { ...old.own, ...snapshot(fresh) };
   own.foundBy = union(old.own.foundBy, [foundBy]);
+  // A database knows nothing of the text.
+  for (const k of TEXT) { if (k in old.own) own[k] = old.own[k]; else delete own[k]; }
   return own;
 }
 

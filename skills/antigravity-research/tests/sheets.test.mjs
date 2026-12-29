@@ -847,6 +847,22 @@ test('trials: names typed after the verdict was settled are asked, settled apart
   assert.deepEqual([entry()[2], entry().trial, s.records()[A].group], [verdict, undefined, '']);
 });
 
+test('a reason typed on a row that only asks for the trial name is refused, not dropped', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.judge(1, 'ab', { [A]: 'include' });
+  await s.judge(1, 'cd', { [A]: 'include' });
+  await s.agree(1);
+  await s.judge(2, 'ab', { [A]: { decision: 'include', trial: 'DELIVER' } });
+  await s.judge(2, 'cd', { [A]: { decision: 'include', trial: 'EMPEROR' } });
+  const { sheet } = await s.agree(2);
+  const typed = s.filled(sheet, { [A]: { decision: 'include', reason: 'the protocol paper', trial: 'DELIVER', by: 'gh' } });
+  assert.match((await s.systematic('agree', 'a', '--pass', '2', '--file', typed)).err, /reason typed here would be lost/);
+  assert.equal(s.records()[A].agreed.trial, undefined);
+  await s.agree(2, s.filled(sheet, { [A]: { trial: 'DELIVER', by: 'gh' } }));
+  assert.equal(s.records()[A].group, 'DELIVER');
+});
+
 test('dedupe: agree never writes over what people settled by hand, it asks again', async (t) => {
   const { s, K, E } = await twins(t);
   await s.judge(1, 'ab', { [K]: 'exclude' });

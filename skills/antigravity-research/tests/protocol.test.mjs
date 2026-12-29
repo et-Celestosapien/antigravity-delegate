@@ -284,7 +284,8 @@ test('withdraw leaves one reviewer: the reply sends for the second, not to agree
   assert.match(r.oneReviewer, /only AB is left.*collected before agree.*Only if the user says.*systematic one-reviewer a/);
 });
 
-test('a marked record that absorbs a duplicate judged at full text loses the mark, and the reply says how to go on', async (t) => {
+// MED-1 and an imported copy of it (another title, so that --merge says they are one), both through pass 1.
+async function twins(t) {
   const s = sandbox(t);
   await s.start();
   await s.protocol();
@@ -292,25 +293,98 @@ test('a marked record that absorbs a duplicate judged at full text loses the mar
   await s.load('Embase', paper(3, 'Aspirin in pregnancy'));
   for (const who of ['AB', 'CD']) await s.judge(1, who, 'include');
   await s.ok(s.systematic('agree', 'a', '--pass', '1'));
+  const merge = async () => (await s.ok(s.systematic('dedupe', 'a', '--merge', 'MED-1,MED-3'))).json;
+  const part = () => s.ok(s.systematic('dedupe', 'a', '--keep-both', 'MED-1,MED-3'));
+  const attach = (id, name, content) => s.ok(s.research('fetch', 'a', '--paper', id, '--file', s.file(name, content)));
+  const mark = (id, ...more) => s.research('fetch', 'a', '--paper', id, ...more);
+  const rec = (id) => s.state().records[id];
+  const text = (id) => readFileSync(join(s.dir, 'papers', `${rec(id).textFrom ?? id}.txt`), 'utf8');
+  return { ...s, merge, part, attach, mark, rec, text };
+}
+
+test('merge: a "not retrieved" mark on the copy that is not kept survives, and the undo gives it back', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.mark('MED-3', '--not-retrieved'));
+  await s.merge();
+  assert.deepEqual([s.rec('MED-1').text, s.rec('MED-1').notRetrieved], ['none', true]);
   await s.ok(s.research('fetch', 'a'));
-  const [kept, copy] = ['MED-1', 'MED-3'];
-  await s.ok(s.research('fetch', 'a', '--paper', kept, '--not-retrieved'));
-  await s.ok(s.research('fetch', 'a', '--paper', copy, '--file', s.file('copy.txt', 'Aspirin in pregnancy, whole text')));
+  assert.equal(s.rec('MED-1').text, 'none');
+  await s.part();
+  assert.deepEqual([s.rec('MED-1').notRetrieved, s.rec('MED-3').notRetrieved], [undefined, true]);
+  // Undone on the merged record, it is undone on the copy that carries it.
+  await s.merge();
+  await s.ok(s.mark('MED-1'));
+  assert.deepEqual([s.rec('MED-1').text, s.rec('MED-1').notRetrieved, s.rec('MED-3').notRetrieved], ['abstract', undefined, undefined]);
+});
+
+test('merge: the copy\'s supplied PDF becomes the text, verdicts on the abstract are named, and the undo restores both', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text');
   for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
   await s.ok(s.systematic('agree', 'a', '--pass', '2'));
-  const done = (await s.ok(s.systematic('dedupe', 'a', '--merge', `${kept},${copy}`))).json;
-  assert.equal(s.state().records[kept].duplicateOf, undefined);
-  assert.equal(s.state().records[kept].notRetrieved, undefined);
-  assert.equal(done.markRemoved[0].id, kept);
-  assert.match(done.markRemoved[0].next, new RegExp(`research fetch a --paper ${kept} --file .*${copy}\\.txt`));
-  assert.deepEqual(Object.keys(s.state().records[kept].human[2]).sort(), ['AB', 'CD']);
-  // The command the reply names works, and the report follows.
-  await s.ok(s.research('fetch', 'a', '--paper', kept, '--file', done.markRemoved[0].next.split('--file ')[1]));
+  const done = await s.merge();
+  assert.deepEqual([s.rec('MED-1').text, s.text('MED-1')], ['pdf', 'Aspirin in pregnancy, whole text']);
+  assert.deepEqual(done.judgedOnAnotherText, [{ id: 'MED-1', judgedOn: 'MED-1', reviewers: ['AB', 'CD'] }]);
+  assert.equal((await s.ok(s.systematic('report', 'a'))).json.counts.abstractOnly, 1); // MED-2 only
+  await s.part();
+  assert.deepEqual([s.rec('MED-1').text, s.rec('MED-1').textFrom, s.text('MED-1'), s.rec('MED-3').text], ['abstract', undefined, 'Zinc for colds in adults\nAbstract 1.', 'pdf']);
+});
+
+test('merge: two different supplied texts are both kept and named; a text attached afterwards stays', async (t) => {
+  const s = await twins(t);
+  await s.attach('MED-1', 'one.txt', 'First file');
+  await s.attach('MED-3', 'two.txt', 'Second file');
+  const done = await s.merge();
+  assert.equal(s.text('MED-1'), 'First file');
+  assert.deepEqual(done.otherTexts, [{ id: 'MED-1', used: 'research/a/papers/MED-1.txt', alsoKept: ['research/a/papers/MED-3.txt'] }]);
+  await s.attach('MED-1', 'three.txt', 'Third file');
+  await s.ok(s.systematic('dedupe', 'a'));
+  assert.equal(s.text('MED-1'), 'Third file');
+  await s.part();
+  assert.deepEqual([s.text('MED-1'), s.text('MED-3')], ['Third file', 'Second file']);
+});
+
+test('merge: a text beats a mark, a marked record with the copy\'s text loses it and cannot be marked again', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  await s.ok(s.mark('MED-1', '--not-retrieved'));
+  await s.attach('MED-3', 'copy.txt', 'Aspirin in pregnancy, whole text');
+  const done = await s.merge();
+  assert.deepEqual([s.rec('MED-1').text, s.rec('MED-1').notRetrieved], ['pdf', undefined]);
+  assert.equal(done.markRemoved[0].id, 'MED-1');
+  const refused = await s.mark('MED-1', '--not-retrieved');
+  assert.match(refused.err, /duplicate MED-3 has the full text/);
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
   await s.ok(s.systematic('agree', 'a', '--pass', '2'));
   const report = (await s.ok(s.systematic('report', 'a'))).json;
   assert.deepEqual([report.counts.notRetrieved, report.counts.studies], [0, 2]);
+  await s.part();
+  assert.equal(s.rec('MED-1').notRetrieved, true);
 });
 
+test('undoing a mark brings back the supplied text; a mark set before any fetch still asks which text is open', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.mark('MED-1', '--not-retrieved'));
+  await s.ok(s.mark('MED-1'));
+  assert.ok(s.rec('MED-1').open);
+  await s.attach('MED-3', 'mine.txt', 'Mine');
+  await s.ok(s.mark('MED-3', '--not-retrieved'));
+  await s.ok(s.mark('MED-3', '--not-retrieved'));
+  await s.ok(s.mark('MED-3'));
+  assert.deepEqual([s.rec('MED-3').text, s.text('MED-3'), s.rec('MED-3').unmarked], ['pdf', 'Mine', undefined]);
+});
+
+test('reasons that differ only in case or a full stop are one', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.protocol();
+  await s.load();
+  await s.judge(1, 'AB', 'exclude', 'Wrong design');
+  await s.judge(1, 'CD', 'exclude', 'wrong design.');
+  await s.ok(s.systematic('agree', 'a', '--pass', '1'));
+  assert.equal(s.state().records['MED-1'].agreed[1].reason, 'Wrong design');
+});
 
 test('a report nobody can get: marked by hand, needs no verdict, counted as not retrieved, and the way back', async (t) => {
   const s = sandbox(t);

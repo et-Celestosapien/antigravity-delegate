@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { bodies, biasCommand, biasState, gradeJudged, outcomesOf, trialsOf } from './judgements.mjs';
 import { buildReport, databaseKey, kindOf, waiting, wantedAt } from './prisma.mjs';
-import { gather, load, stillOpen } from './research.mjs';
+import { gather, load, stillOpen, SEE_CUT } from './research.mjs';
 import { GEMINI, agree, atPass } from './sheets.mjs';
 import { live } from './tables.mjs';
 import { findDuplicates } from './duplicates.mjs';
@@ -155,7 +155,7 @@ export function status(topic) {
       step: 'search', done: `${records.length} records; databases: ${databases.join(', ') || 'none'}`,
       waiting: [
         ...(databases.length < 2 ? [{ who: 'Claude and the user', what: `${databases.length} database(s) searched; a systematic review needs at least two (PubMed and Europe PMC count as one)`, run: `research search ${t} --query "<query>"; for Embase, CENTRAL, Scopus or Web of Science the user searches and exports, then: systematic import ${t} --file <export> --database "<name>" --query "<strategy>" --date <yyyy-mm-dd>` }] : []),
-        ...(cutOff ? [{ who: 'Claude', optional: true, what: `${cutOff.length} search(es) took fewer records than they found`, run: `run them again with --max up to 500, or narrower` }] : []),
+        ...(cutOff ? [{ who: 'Claude', optional: true, what: `${cutOff.length} search(es) took fewer records than they found`, run: `${SEE_CUT}: ${some(cutOff.map((c) => `${c.source} "${c.query}"`))}` }] : []),
         ...(alsoSeenNotFound ? [{ who: 'Claude', optional: true, what: `seen in the web search but not found: ${some(alsoSeenNotFound)}`, run: `research search ${t} --query "<name>"` }] : []),
       ],
     },

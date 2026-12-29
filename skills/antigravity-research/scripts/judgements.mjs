@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { trialKey } from './duplicates.mjs';
+import { trialKey, textFile } from './duplicates.mjs';
 import { initials, sheet, table } from './sheets.mjs';
 import { included } from './tables.mjs';
 import { checkFact, quoteFault } from './text.mjs';
@@ -189,7 +189,7 @@ const ofOutcome = (key, outcome) => key.slice(0, key.lastIndexOf('|')) === outco
 const slug = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
 const folderOf = (review) => join('research', review.topic);
 const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
-export const textOf = (review, r) => (['full', 'abstract', 'pdf'].includes(r.text) ? read(join(folderOf(review), 'papers', `${r.id}.txt`)) : '');
+export const textOf = (review, r) => (['full', 'abstract', 'pdf'].includes(r.text) ? read(join(folderOf(review), 'papers', textFile(r))) : '');
 
 // Included records with one trial name are one trial; any other record is its own.
 export function trialsOf(review) {

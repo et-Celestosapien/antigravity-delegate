@@ -167,7 +167,7 @@ test('source kinds, and what counts as two databases', () => {
     r.searches = sources.map((source) => ({ ...r.searches[0], source }));
     return buildReport(r, []).name;
   };
-  for (const pair of [['PubMed', 'Europe PMC'], ['PubMed', 'MEDLINE (Ovid)'], ['Embase', 'Embase via Ovid'], ['Embase', 'Embase.com'], ['Web of Science', 'Web of Science Core Collection'], ['PubMed', 'ClinicalTrials.gov'], ['PubMed', 'snowballing']]) assert.equal(called(...pair), 'Evidence review', pair.join());
+  for (const pair of [['PubMed', 'Europe PMC'], ['PubMed', 'MEDLINE (Ovid)'], ['Embase', 'Embase via Ovid'], ['Embase', 'Embase.com'], ['Web of Science', 'Web of Science Core Collection'], ['PubMed', 'ClinicalTrials.gov'], ['PubMed', 'snowballing'], ['Embase', 'Embase 1974 to 2026'], ['Embase', 'Embase <1974 to December 2026>'], ['Web of Science', 'Web of Science 1900 to present']]) assert.equal(called(...pair), 'Evidence review', pair.join());
   assert.equal(called('PubMed', 'Embase'), 'Systematic review');
   const r = review([rec('R1', { two: 'include' })]);
   r.searches[0].source = 'Some new index';
@@ -190,6 +190,10 @@ test('records sharing an accession number are both counted; retracted without te
   assert.deepEqual([c.identified.PubMed, c.screened, c.duplicates], [2, 2, 0]);
   const d = counts(review([rec('R3', { text: 'none', retracted: true }), rec('R4', { two: 'include', text: 'abstract' })]));
   assert.deepEqual([d.notRetrieved, d.assessed, d.abstractOnly], [1, 1, 1]);
+});
+
+test('a marked record is not retrieved whatever text it shows', () => {
+  assert.equal(counts(review([rec('R1', { text: 'full', notRetrieved: true })])).notRetrieved, 1);
 });
 
 test('reviewers who name different trials stop it', () => {

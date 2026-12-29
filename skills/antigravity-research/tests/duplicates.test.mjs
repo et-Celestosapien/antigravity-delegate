@@ -597,7 +597,7 @@ test('dedupe: one command closes a large group, a later import opens only the ne
   const r = await s.dedupe();
   const [group] = r.json.largeGroups;
   assert.match(group.group, /^G-[0-9a-f]{8}$/);
-  assert.equal(group.close, `systematic dedupe a --keep-both ${group.group}`);
+  assert.equal(group.close, `systematic dedupe a --keep-both ${group.group} --reviewer <initials>`);
   assert.ok(readFileSync(join(s.root, r.json.fullList), 'utf8').includes(group.close));
   const closed = await s.dedupe('--keep-both', group.group);
   assert.equal(closed.code, 0, closed.err);
@@ -736,7 +736,7 @@ test('dedupe: four merged, two of them kept apart: the others stay, the rest is 
   const lines = [0, 1, 2, 3].map(SUPPLEMENT).map((l) => l.slice(0, 2));
   await s.imported('Embase', ...lines);
   const [A, B, C, D] = lines.map(idOf).sort();
-  const run = (command) => { const [name, , ...rest] = command.split(' '); assert.equal(name, 'systematic'); return s.dedupe(...rest.slice(1)); };
+  const run = (command) => { const [name, , ...rest] = command.replace(' --reviewer <initials>', '').split(' '); assert.equal(name, 'systematic'); return s.dedupe(...rest.slice(1)); };
   assert.equal((await s.dedupe('--merge', [A, B, C, D].join())).json.duplicates, 3);
   let r = await s.dedupe('--keep-both', `${A},${B}`);
   assert.equal(s.state().records[D].duplicateOf ?? s.state().records[C].duplicateOf, s.state().records[D].duplicateOf ? C : D);
@@ -746,6 +746,7 @@ test('dedupe: four merged, two of them kept apart: the others stay, the rest is 
   const list = readFileSync(join(s.root, r.json.fullList), 'utf8');
   assert.ok(list.includes(r.json.uncertain[0].why));
   // A belongs with C and D after all; B then does not, and that is still asked.
+  for (const p of r.json.uncertain) for (const command of [p.ifSame, p.ifDifferent]) assert.match(command, / --reviewer <initials>$/);
   r = await run(r.json.uncertain.find((p) => p.records[0].id === A).ifSame);
   assert.deepEqual([r.json.duplicates, open(r)], [2, [`${B},${C}`, `${B},${D}`]], r.err);
   assert.deepEqual(open(await s.dedupe()), open(r));

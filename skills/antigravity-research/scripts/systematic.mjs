@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // What a systematic review needs beyond research.mjs, on the same folder and review.json.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
-import { dedupe } from './duplicates.mjs';
+import { dedupe, textFile } from './duplicates.mjs';
 import * as judgements from './judgements.mjs';
 import { REPORT_FILES, buildReport, kindOf } from './prisma.mjs';
 import { add, gather, lanes, load, peopleBegan, protocolFirst, screeningBegan, stillOpen, today, update } from './research.mjs';
@@ -136,30 +136,45 @@ function importExport(topic, o) {
   return { database: o.database, countedAs: kindOf(o.database), records: records.length, ...done, encoding, skipped, ...(skipped.length ? { note: `${skipped.length} part(s) of the file were not read: see skipped` } : {}) };
 }
 
-// A record marked as not retrieved whose duplicate has its text, or verdicts on it, was retrieved after all.
-function unmark(review) {
-  const done = [];
-  for (const r of Object.values(review.records)) {
-    if (!r.notRetrieved || r.duplicateOf) continue;
-    const copies = Object.values(review.records).filter((c) => c.duplicateOf === r.id);
-    const held = copies.find((c) => ['full', 'pdf'].includes(c.text));
-    if (!held && ![r, ...copies].some((c) => c.human?.[2] || c.agreed?.[2])) continue;
-    delete r.notRetrieved;
-    delete r.text;
-    const attach = held && r.status !== 'excluded';
-    done.push({
-      id: r.id, why: `its duplicate ${held ? `${held.id} has the full text` : 'holds full-text verdicts'}: the "not retrieved" mark is removed, verdicts are kept`,
-      next: attach ? `research fetch ${review.topic} --paper ${r.id} --file research/${review.topic}/papers/${held.id}.txt` : `research fetch ${review.topic}`,
-    });
+const paperText = (topic, id) => { try { return readFileSync(join('research', topic, 'papers', id), 'utf8'); } catch { return ''; } };
+const whole = (r) => r.text === 'full' || r.text === 'pdf';
+
+// What a merge, or its undoing, did to the texts, said so that nothing changes silently. `before` is each record's text before.
+function texts(review, before) {
+  const t = review.topic;
+  const records = Object.values(review.records);
+  const out = { markRemoved: [], otherTexts: [], judgedOnAnotherText: [] };
+  for (const r of records) {
+    if (r.duplicateOf) continue;
+    const was = before.get(r.id);
+    const shown = paperText(t, textFile(r));
+    // A form made from the earlier text would count as finished.
+    if (was.shown && was.shown !== shown) rmSync(join('research', t, 'extract', `${r.id}.json`), { force: true });
+    const members = [{ ...(r.own ?? r), id: r.id }, ...records.filter((c) => c.duplicateOf === r.id)];
+    if (!r.notRetrieved && members.some((m) => before.get(m.id).marked)) {
+      out.markRemoved.push({ id: r.id, why: `${whole(r) ? `there is a full text (research/${t}/papers/${textFile(r)})` : 'there are full-text verdicts'}: the "not retrieved" mark no longer counts`, ...(r.text ? {} : { next: `research fetch ${t}` }) });
+    }
+    if (members.length < 2 || !whole(r)) continue;
+    const others = members.filter((m) => whole(m) && paperText(t, `${m.id}.txt`) !== shown).map((m) => `research/${t}/papers/${m.id}.txt`);
+    if (others.length) out.otherTexts.push({ id: r.id, used: `research/${t}/papers/${textFile(r)}`, alsoKept: [...new Set(others)] });
+    // An answer given after the merge (`merged`) saw the text now shown.
+    for (const m of members) {
+      const reviewers = Object.entries(m.human?.[2] ?? {}).filter(([, e]) => !e.merged).map(([who]) => who).sort();
+      if (reviewers.length && !(whole(m) && paperText(t, `${m.id}.txt`) === shown)) out.judgedOnAnotherText.push({ id: r.id, judgedOn: m.id, reviewers });
+    }
   }
-  return done;
+  return {
+    ...Object.fromEntries(Object.entries(out).filter(([, list]) => list.length)),
+    ...(out.judgedOnAnotherText.length ? { judgeAgainWhy: `these full-text verdicts were given before the merge, on another text than the one now used, and still count: to judge the new text, systematic withdraw ${t} --pass 2 --reviewer <initials> --yes, then sheet --new, collect and agree` } : {}),
+  };
 }
 
 function duplicates(topic, o) {
   opened(topic);
   return update(topic, (review) => {
+    const before = new Map(Object.values(review.records).map((r) => [r.id, { shown: paperText(topic, textFile(r)), marked: !!r.notRetrieved }]));
     const { certain, uncertain, large } = dedupe(review, { merge: o.merge, keepBoth: o['keep-both'], by: o.reviewer === undefined ? undefined : initials(o.reviewer) });
-    const unmarked = unmark(review);
+    const changed = texts(review, before);
     const records = Object.values(review.records);
     const dups = records.filter((r) => r.duplicateOf);
     const line = (r) => `${r.id} -> ${r.duplicateOf}: ${r.duplicateWhy}: ${r.title}`;
@@ -168,8 +183,8 @@ function duplicates(topic, o) {
       const first = authors.split(authors.includes(';') ? ';' : ',').slice(0, 2).join(authors.includes(';') ? ';' : ',');
       return { id, title, authors: first, year, journal, doi, pmid, pubTypes };
     };
-    const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)], ifSame: `systematic dedupe ${topic} --merge ${a},${b}`, ifDifferent: `systematic dedupe ${topic} --keep-both ${a},${b}` }));
-    const groups = large.map((g) => ({ ...g, close: `systematic dedupe ${topic} --keep-both ${g.group}` }));
+    const pairs = uncertain.map(([a, b, why]) => ({ why, records: [shown(a), shown(b)], ifSame: `systematic dedupe ${topic} --merge ${a},${b} --reviewer <initials>`, ifDifferent: `systematic dedupe ${topic} --keep-both ${a},${b} --reviewer <initials>` }));
+    const groups = large.map((g) => ({ ...g, close: `systematic dedupe ${topic} --keep-both ${g.group} --reviewer <initials>` }));
     const howTo = 'Not every pair in them was asked. --merge any that are one paper; then the close command, as then shown, answers that all the others are different papers. Ids in an inner list (joined by = in the file) are merged and stay so.';
     const fullList = join('research', topic, 'duplicates.md');
     const flat = (s) => String(s ?? '-').replace(/\s+/g, ' ');
@@ -181,7 +196,7 @@ function duplicates(topic, o) {
     return {
       records: records.length - dups.length, duplicates: dups.length, newMerges: certain.length, merges: certain.slice(0, 30).map(([, drop]) => line(review.records[drop])),
       uncertainPairs: pairs.length, uncertain: pairs.slice(0, 20), fullList,
-      ...(unmarked.length ? { markRemoved: unmarked } : {}),
+      ...changed,
       ...(records.some((r) => r.conflict) ? { openAgain: records.filter((r) => r.conflict).map((r) => ({ id: r.id, conflict: r.conflict })), openAgainWhy: 'merged records were judged differently: where a reviewer is named, that one judges again (sheet --new, collect), then agree; where only "agreed" is named, run agree' } : {}),
       ...(groups.length ? { largeGroups: groups.slice(0, 20).map((g) => ({ ...g, ids: g.ids.slice(0, 50) })), lookAtLargeGroups: howTo } : {}),
       ...(certain.length > 30 || pairs.length > 20 || groups.length > 20 || large.some((g) => g.size > 50) ? { note: `not all are shown here: read ${fullList}` } : {}),
@@ -337,6 +352,8 @@ async function bias(topic, o) {
     if (!t.records.some((r) => judgements.textOf(review, r))) { skipped.push(`${t.label}: no text of any of its papers (research fetch)`); continue; }
     // A design people confirmed decides the tool; one only drafted is kept until a person says otherwise.
     const design = judgements.designState(review, t);
+    // Reviewers who differ on the design settle it; a withdrawal would throw their judgements away for nothing.
+    if (/differ on design/.test(design.why)) { skipped.push(`${t.label}: ${design.why}: they agree on one and confirm the same design in their sheets (--reviewer <initials>), then run this again`); continue; }
     const known = design.value ?? (only && !Object.keys(design.entry?.confirmed ?? {}).length ? undefined : design.kind);
     if (t.entry && t.entry.tool !== tool && judgements.answeredBy(t.entry).length) {
       skipped.push(`${t.label}: it has a ${t.entry.tool} draft with judgements of ${judgements.answeredBy(t.entry).join(' and ')}: ${withdrawal(topic, t.entry, outcome)} first`);

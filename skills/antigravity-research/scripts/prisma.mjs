@@ -79,7 +79,7 @@ const OTHER = /web[- ]?search|^websites?$|\binternet\b|google|(citation|referenc
 export const kindOf = (name) => (/cochrane|\bcentral\b/i.test(name) ? 'database' : OTHER.test(name) ? 'other' : REGISTER.test(name) ? 'register' : 'database');
 // One database under its several names and platforms; Europe PMC and PubMed hold MEDLINE.
 export function databaseKey(name) {
-  const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest|com|core collection)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|<.*?>|\b(19|20)\d\d\b.*|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest|com|core collection)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   if (/europe ?pmc|pubmed|medline/.test(bare)) return 'medline';
   if (/^central\b|^cochrane( central( register.*)?| library)?$|register of controlled trials/.test(bare)) return 'central';
   return bare.replace('web of knowledge', 'web of science') || name.toLowerCase();
@@ -88,7 +88,7 @@ export function databaseKey(name) {
 // Where one record ends up: exactly one box.
 function box(r) {
   if (!goesOn(r)) return ['excludedPass1'];
-  if (r.text === 'none') return ['notRetrieved'];
+  if (r.notRetrieved || r.text === 'none') return ['notRetrieved'];
   if (r.retracted) return ['excludedPass2', 'retracted'];
   const second = r.agreed[2];
   return second.verdict === 'exclude' ? ['excludedPass2', second.reason || 'no reason given'] : ['included'];
@@ -172,9 +172,13 @@ export function counts(review) {
 function standingOf(review) {
   const databases = new Set(review.searches.map((s) => s.source).filter((s) => s && kindOf(s) === 'database').map(databaseKey));
   // With no study included there is nothing to assess.
-  const rated = !trialsOf(review).length || outcomesOf(review).some((o) => biasState(review, o).every((t) => !t.why));
+  // "Not reported" for every study is no appraisal.
+  const rated = !trialsOf(review).length || outcomesOf(review).some((o) => {
+    const states = biasState(review, o);
+    return states.every((t) => !t.why) && states.some((t) => t.items.overall.judgement !== 'not reported');
+  });
   const missing = [!review.protocol && 'no protocol is recorded', databases.size < 2 && `${plural(databases.size, 'database')} ${databases.size === 1 ? 'was' : 'were'} searched, not at least two`,
-    !rated && 'risk of bias is not confirmed for every included study on at least one named outcome'].filter(Boolean);
+    !rated && 'risk of bias is not confirmed for every included study on at least one named outcome that a study reports'].filter(Boolean);
   const single = [1, 2].flatMap((pass) => {
     const judged = atPass(review, pass).map((r) => Object.keys(r.human?.[pass] ?? {})).filter((who) => who.length);
     const alone = judged.filter((who) => who.length === 1);

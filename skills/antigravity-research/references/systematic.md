@@ -63,7 +63,7 @@ After **all** searches and imports:
 ```
 systematic dedupe <topic>
 ```
-Certain duplicates are merged. Uncertain pairs are listed, also in `duplicates.md`: show each pair to the user and let them say. A conference abstract and the later full paper are two reports. If a merge gives a record marked "not retrieved" a text or verdicts, the mark is removed and `markRemoved` gives the next command: run it.
+Certain duplicates are merged. Uncertain pairs are listed, also in `duplicates.md`: show each pair to the user and let them say. A conference abstract and the later full paper are two reports. A merge keeps what either copy has: a supplied PDF or full text is used over an abstract (`--keep-both` undoes it), and a "not retrieved" mark stays while no copy has a full text or full-text verdicts. Pass on what the reply says: `markRemoved` (run its `next` if it has one), `otherTexts` (the copies hold different texts: ask the user which is right, and attach that one with `fetch --file`) and `judgedOnAnotherText` (verdicts given before the merge on another text; they still count unless those reviewers judge again).
 ```
 systematic dedupe <topic> --merge <idA>,<idB>
 systematic dedupe <topic> --keep-both <idA>,<idB>
@@ -119,7 +119,7 @@ A paywalled paper usually still has an abstract, and then it counts as read and 
 ```
 research fetch <topic> --paper <id> --not-retrieved
 ```
-It goes in the "not retrieved" box and nobody judges it at pass 2. A record already judged at full text is refused and nothing changes: the reply says how to take those answers back if the text was not in fact read. To undo the mark: `research fetch <topic> --paper <id>`, or attach the PDF with `--file`. Only the user decides this.
+It goes in the "not retrieved" box and nobody judges it at pass 2. A record already judged at full text is refused and nothing changes: the reply says how to take those answers back if the text was not in fact read. To undo the mark: `research fetch <topic> --paper <id>` (the earlier text comes back, else it is fetched), or attach the PDF with `--file`. A record whose duplicate has the full text cannot be marked. Only the user decides this.
 
 ## 6. Screening, pass 2: full text
 Fetch and mark first: `status` asks reviewers only about records that have been fetched, and a sheet written earlier may lack later ones (`--new` adds them). As pass 1, with `--pass 2`: `research suggest <topic> --pass 2`, your suggestions from `research/<topic>/papers/<id>.txt` (`systematic suggest <topic> --pass 2 ...`), then `sheet`, `collect` and `agree`. Only `include` or `exclude`; every exclusion needs a `reason`, and these reasons are published, so ask reviewers to use the same short wording for the same ground. In `trial` they give reports of one study the same name (registration number or trial name). Tell them to read the whole paper at the link or in `papers/`, not the abstract column.
@@ -132,7 +132,7 @@ research verify <topic>
 Then read the passages as SKILL.md step 7 says, correct `extract/<id>.json` with exact quotes, and `verify`. These values are checked by script against the paper, not by a person: say so.
 
 ## 8. Risk of bias
-Before the first draft tell the user: once one outcome is assessed, `report` wants confirmed risk of bias for **every** named outcome, and then GRADE for each. And the name "systematic review" needs risk of bias confirmed for every included study on at least one named outcome.
+Before the first draft tell the user: once one outcome is assessed, `report` wants confirmed risk of bias for **every** named outcome, and then GRADE for each. And the name "systematic review" needs risk of bias confirmed for every included study on at least one named outcome that at least one study reports: "not reported" for all of them is no appraisal.
 
 RoB 2 for randomised trials, ROBINS-I for other studies. Questions in our words and links to the official tools: `references/rob2.md`, `references/robins-i.md`. Once for each outcome and tool:
 ```
@@ -161,7 +161,7 @@ Reviewers judge each factor (levels down or up) and then `overall`. Factors in o
 ```
 systematic report <topic>
 ```
-It refuses while anything waits for a person and names it, one line for each command to run. It writes `prisma.svg` (flow diagram), `prisma.csv`, `checklist.md`, `searches.md`, `data.csv` and `ai-use.md`; counts come only from recorded decisions. Earlier files become `previous-<name>`. `called` says whether it may be called a systematic review: it needs a stored protocol, at least two databases, and, when any study is included, risk of bias confirmed for every included study on at least one named outcome. Otherwise it is an evidence review and names what is missing.
+It refuses while anything waits for a person and names it, one line for each command to run. It writes `prisma.svg` (flow diagram), `prisma.csv`, `checklist.md`, `searches.md`, `data.csv` and `ai-use.md`; counts come only from recorded decisions. Earlier files become `previous-<name>`. `called` says whether it may be called a systematic review: it needs a stored protocol, at least two databases, and, when any study is included, risk of bias confirmed for every included study on at least one named outcome that a study reports. Otherwise it is an evidence review and names what is missing.
 
 Tell the user:
 - `data.csv`: **every number column (events, total, mean, sd, effect, interval) is empty on purpose.** The user fills them in from the finding and quote beside each row, checked against the paper, then analyses in RevMan or R. Empty means "not filled in", not "not reported".

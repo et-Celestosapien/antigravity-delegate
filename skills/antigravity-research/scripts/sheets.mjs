@@ -332,6 +332,7 @@ export function settleRows(review, pass, rows) {
       const same = kept.agreed?.[pass]?.verdict && side(kept.agreed[pass].verdict) === side(verdict);
       if (line.id !== kept.id && kept.agreed?.[pass]?.verdict && !same) { no(`is now a duplicate of ${kept.id}, which is agreed otherwise: empty this row and run agree`); continue; }
       if (!open) {
+        if (same && line.reason && line.reason !== kept.agreed[pass].reason) { no('the verdict is already agreed, so a reason typed here would be lost: empty decision and reason, and settle only the trial'); continue; }
         if (!same && !(trial && disputed)) { no(`${kept.id} is not a disagreement (any more): run agree for a new sheet`); continue; }
         if (!same) { no('the verdict here is not a disagreement: leave the decision empty and settle the trial'); continue; }
         if (state.split && !trial) { no('the reviewers name different trials: say which in the trial column'); continue; }
@@ -353,6 +354,9 @@ export function settleRows(review, pass, rows) {
   if (problems.length) fail(`nothing saved: ${problems.length} problem(s): ${problems.slice(0, 20).join('; ')}`);
   return taken;
 }
+
+// Reasons that differ only in case, spacing or end punctuation are one, in the first one's words.
+const distinct = (reasons) => [...new Map(reasons.filter(Boolean).reverse().map((r) => [r.toLowerCase().replace(/\s+/g, ' ').replace(/[.;,!?\s]+$/, ''), r])).values()].reverse();
 
 // Settles what all reviewers answered alike; returns the reply and the sheet of what they did not.
 export function agree(review, pass, { semicolon } = {}) {
@@ -378,7 +382,7 @@ export function agree(review, pass, { semicolon } = {}) {
     } else if (!stays) {
       const next = {
         verdict: judged.some(([, e]) => e.verdict === 'maybe') ? 'maybe' : judged[0][1].verdict,
-        reason: [...new Set(judged.map(([, e]) => e.reason).filter(Boolean))].join('; '), by: judged.map(([who]) => who).join(' + '),
+        reason: distinct(judged.map(([, e]) => e.reason)).join('; '), by: judged.map(([who]) => who).join(' + '),
       };
       if (['verdict', 'reason', 'by'].some((k) => agreed?.[k] !== next[k])) write(id, agreedOf(pass), (own, stamp) => { (own.agreed ??= {})[pass] = { ...next, ...stamp }; });
     }

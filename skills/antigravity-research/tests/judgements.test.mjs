@@ -515,6 +515,12 @@ test('I4: a design that needs no tool, and two reviewers who differ on it', asyn
   assert.equal(s.calls().length, 2);
   ok(await s.confirm('cd', s.filled(drafted_.sheet, { '*': 'accept', [`${A}|design`]: 'accept' })));
   assert.match(s.open()[0], /differ on design|confirmed design/);
+  // Neither is told to withdraw: they settle the design.
+  for (const tool of ['robins-i', 'rob2']) {
+    const skipped = ok(await s.bias(tool, '--confounders', 'age')).skipped?.join() ?? '';
+    assert.match(skipped, /AB and CD differ on design.*confirm the same design/, tool);
+    assert.doesNotMatch(skipped, /withdraw a/);
+  }
 });
 
 test('I5: a draft with anyone\'s answers is never replaced by the other tool', async (t) => {
@@ -704,6 +710,10 @@ test('called: "systematic" needs a confirmed risk of bias for every study on one
   assert.match(refused[1], /risk of bias, "Overall survival": .*MED-101, MED-102; run systematic bias a --tool rob2 --outcome "Overall survival" --reviewer <initials>/);
   assert.equal(refused[1].match(/systematic bias/g).length, 1);
   assert.doesNotMatch(refused.join(), /robins/);
+  // "Not reported" for every study is no appraisal.
+  const none = ['not reported', 'no such figure'];
+  ok(await s.confirm('ab', s.filled(made.sheet, { '*': 'accept', [`${A}|overall`]: none, [`${B}|overall`]: none })));
+  assert.equal(ok(await s.systematic('report', 'a')).called, 'Evidence review');
   ok(await s.confirm('ab', s.filled(made.sheet, { '*': 'accept' })));
   const graded = ok(await s.grade('--reviewer', 'ab'));
   ok(await s.confirm('ab', s.filled(graded.sheet, { '*': 'accept', 'randomised|indirectness': '0' })));

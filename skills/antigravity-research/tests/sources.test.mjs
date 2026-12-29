@@ -359,7 +359,8 @@ test('search log and open items: each source named, a cut-off search stays open'
   s.edit((state) => { state.searches[1].query = 'all'; });
   await s.research(['search', 'a', '--query', 'all']);
   const r = await s.systematic(['sheet', 'a', '--pass', '1', '--reviewer', 'ab']);
-  assert.deepEqual(r.json.open.cutOff, [{ query: 'all', hits: 3, taken: 1 }], r.err);
+  assert.deepEqual(r.json.open.cutOff, [{ source: 'PubMed', query: 'all', hits: 3, taken: 1 }], r.err);
+  assert.match(JSON.stringify((await s.systematic(['status', 'a'])).json.steps[1]), /Europe PMC up to 500, PubMed.*up to 10000/);
   assert.equal((await s.research(['tables', 'a'])).code, 0);
   const log = readFileSync(join(s.root, 'research', 'a', 'search-log.md'), 'utf8');
   for (const name of ['PubMed', 'Embase', 'Europe PMC']) assert.match(log, new RegExp(`\\| ${name} \\| `));

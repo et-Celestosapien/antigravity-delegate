@@ -8,7 +8,7 @@ Last updated 29 December 2026. Applies to the `antigravity-delegate` plugin.
 
 **Europe PMC.** For an evidence review, search terms and paper identifiers are sent to `https://www.ebi.ac.uk/europepmc` (EMBL-EBI), and open-access full text is downloaded from it. No name, email or account is sent. EMBL-EBI sees your IP address: <https://www.ebi.ac.uk/data-protection/privacy-notice/embl-ebi-public-website/>. Keep patient details out of your question.
 
-**PubMed and ClinicalTrials.gov.** For a systematic review that searches them, the search words and record identifiers are sent to `https://eutils.ncbi.nlm.nih.gov` (US National Library of Medicine) and `https://clinicaltrials.gov`. No name, email, account or key is sent. They see your IP address: <https://www.nlm.nih.gov/web_policies.html>. Exports you import from other databases are read on your machine.
+**PubMed and ClinicalTrials.gov.** For a systematic review that searches them, the search words and record identifiers are sent to `https://eutils.ncbi.nlm.nih.gov` (US National Library of Medicine) and `https://clinicaltrials.gov`. No name, email, account or key is sent. They see your IP address: <https://www.nlm.nih.gov/web_policies.html>. Exports you import from other databases are read on your machine, but what is in them does not all stay there: `fetch` sends the records' identifiers to Europe PMC, and `suggest` sends their abstracts to Google.
 
 **OpenRouter.** At most once a day, when work is delegated, a review uses a worker, or you run `preflight`, the plugin downloads the public list at `https://openrouter.ai/api/v1/models`. The request has no account, key, code or prompt in it. OpenRouter sees your IP address, as any website does: <https://openrouter.ai/privacy>.
 

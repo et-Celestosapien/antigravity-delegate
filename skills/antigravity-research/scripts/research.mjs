@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync, readdirSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
-import { findDuplicates, goesOn, keepOwn, repool } from './duplicates.mjs';
+import { findDuplicates, goesOn, keepOwn, repool, textFile } from './duplicates.mjs';
 import { confirm, fullText, linked, search, openText } from './europepmc.mjs';
 import { openJudgements } from './judgements.mjs';
 import { notSystematic } from './prisma.mjs';
@@ -40,6 +40,7 @@ const STATUSES = ['candidate', 'included', 'excluded'];
 const VAGUE = /low(er)?[\s-]*priority|not\s+directly\s+relevant|less\s+relevant|quick\s+review/i;
 const PAGE = 25_000; // what a tool result shows inline, with room to spare
 const SEE_REST = 'search again with --max up to 500, or narrow the query';
+export const SEE_CUT = 'run the same query again on the source named, with a higher --max (Europe PMC up to 500, PubMed and ClinicalTrials.gov up to 10000; systematic search for the last two), or narrow it';
 
 function fail(message) { throw new Error(message); }
 export const today = () => new Date().toISOString().slice(0, 10);
@@ -69,26 +70,47 @@ function writeJson(file, value) {
 }
 const save = (review) => writeJson(join(folder(review.topic), 'review.json'), review);
 
+// The lock is a folder holding one empty file whose name says who holds it. It is renamed into place, so it is never seen
+// half made, and it is taken only from a process of this machine and system that is gone, however long one holds it.
+function gone(owner) {
+  const [pid, platform, host] = owner.split('~');
+  if (platform !== process.platform || host !== hostname()) return false; // cannot be told from here
+  if (Number(pid) === process.pid) return true; // left by an earlier process of this number
+  try { process.kill(Number(pid), 0); return false; } catch (error) { return error.code === 'ESRCH'; }
+}
+
 // One writer of review.json at a time. `work` is synchronous: never a network request or a worker run in here.
 function locked(topic, work) {
   const lock = join(folder(topic), 'review.lock');
-  const remove = () => rmSync(lock, { recursive: true, force: true, maxRetries: 5 });
+  const mine = `${lock}.${process.pid}.tmp`;
+  const owner = `${process.pid}~${process.platform}~${hostname()}~${randomUUID().slice(0, 8)}`;
+  // Removes that owner's file, then the folder only if empty: a lock renamed in meanwhile is not touched.
+  const release = (name) => { try { if (name) unlinkSync(join(lock, name)); rmdirSync(lock); } catch { /* gone, or another's */ } };
+  mkdirSync(mine, { recursive: true });
+  writeFileSync(join(mine, owner), '');
   for (const end = Date.now() + 10_000; ; pause(20 + 30 * Math.random())) {
-    try { mkdirSync(lock); break; } catch (error) {
-      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error; // EPERM: Windows, while it is being removed
+    try { renameSync(mine, lock); break; } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)) throw error; // EPERM, EACCES: Windows
     }
-    // A killed command leaves its lock behind.
-    // shortcut: two commands that find the same stale lock in the same instant could both get in; name an owner in it if that is ever seen
-    try { if (Date.now() - statSync(lock).mtimeMs > 30_000) remove(); } catch { /* gone already */ }
-    if (Date.now() > end) fail(`another command is still writing ${folder(topic)}: run this one again (a lock left behind is taken over after 30 seconds)`);
+    let held;
+    try { [held] = readdirSync(lock); if (!held || gone(held)) release(held); } catch { /* released meanwhile */ }
+    if (Date.now() > end) {
+      rmSync(mine, { recursive: true, force: true });
+      const [pid, , host] = held?.split('~') ?? [];
+      fail(`${pid ? `process ${pid} on ${host}` : 'another command'} is still writing ${folder(topic)}: run this one again once it has ended; if no research command is running there, delete ${lock}`);
+    }
   }
-  try { return work(); } finally { remove(); }
+  try { return work(); } finally { release(owner); }
 }
 
-// Load, change and save; nothing is saved when `change` throws.
+// Load, change and save; nothing is saved when `change` throws, or when the file is no longer what was read.
 export const update = (topic, change) => locked(topic, () => {
+  const file = join(folder(topic), 'review.json');
+  const read = () => (existsSync(file) ? readFileSync(file, 'utf8') : '');
+  const before = read();
   const review = load(topic);
   const result = change(review);
+  if (read() !== before) fail(`${file} changed while this command worked, nothing was saved: run it again`);
   save(review);
   return result;
 });
@@ -291,14 +313,14 @@ function unsettled(review) {
 export function stillOpen(review) {
   const records = live(review);
   const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [`${s.source}\n${s.query}`, s])); // a later full run of the same source clears it
-  const cutOff = [...last.values()].filter((s) => s.cut).map(({ query, hits, taken }) => ({ query, hits, taken }));
+  const cutOff = [...last.values()].filter((s) => s.cut).map(({ source = 'Europe PMC', query, hits, taken }) => ({ source, query, hits, taken }));
   const text = records.map((r) => `${r.title}\n${r.abstract}`).join('\n').toLowerCase();
   const unseen = [...new Set(review.searches.flatMap((s) => s.also_seen ?? []))].filter((name) => !text.includes(name.toLowerCase()));
   const duplicates = unsettled(review);
   return {
     undecided: records.filter((r) => r.status === 'candidate' && !r.notRetrieved).length,
     ...(duplicates ? { duplicates } : {}),
-    ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_REST } : {}),
+    ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_CUT } : {}),
     ...(unseen.length ? { alsoSeenNotFound: unseen } : {}),
   };
 }
@@ -392,14 +414,21 @@ function article(xml) {
   return { text: paperText(xml), imageTables: tables.filter((t) => !/<(?:\w+:)?table[\s>]/.test(t)).length };
 }
 
+// A kept record's own text state is what a later merge, or the undoing of one, starts from.
+function setText(review, id, change) {
+  change(review.records[id].own ?? review.records[id]);
+  if (review.records[id].own) repool(review, id);
+  return review.records[id];
+}
+
 async function fetchPapers(topic, o) {
-  const review = load(topic);
+  let review = load(topic);
   const sys = review.systematic;
   const wanted = (r) => (sys ? goesOn(r) && r.status !== 'excluded' : r.status === 'included');
   const undecided = live(review).filter((r) => (sys ? !r.agreed?.[1]?.verdict : r.status === 'candidate')).length;
   if (undecided) fail(`${undecided} record(s) have no decision: ${sys ? `people screen them and agree first (systematic agree ${topic} --pass 1)` : `screen every record first (list ${topic} --status candidate)`}`);
   const dir = join(folder(topic), 'papers');
-  const file = (r) => join(dir, `${r.id}.txt`);
+  const file = (r) => join(dir, textFile(r));
   mkdirSync(dir, { recursive: true });
 
   const marking = o['not-retrieved'];
@@ -414,12 +443,27 @@ async function fetchPapers(topic, o) {
       const paper = now.records[record.id];
       const who = [...new Set([...Object.keys(paper.human?.[2] ?? {}), ...(paper.agreed?.[2]?.by?.split(' + ') ?? [])])].sort();
       if (who.length) fail(`${paper.id}: ${who.join(' and ')} judged its full text, so it is not marked over their verdicts and nothing changed. If they did not read it: systematic withdraw ${topic} --pass 2 --reviewer <initials> --yes for each, then collect their sheets again with this row empty`);
-      Object.assign(paper, { text: 'none', imageTables: 0, notRetrieved: true });
+      const held = Object.values(now.records).find((c) => c.duplicateOf === paper.id && ['full', 'pdf'].includes(c.text));
+      if (held) fail(`${paper.id}: its duplicate ${held.id} has the full text (research/${topic}/papers/${held.id}.txt), so it was retrieved and nothing changed`);
+      setText(now, paper.id, (own) => {
+        if (!own.notRetrieved) own.unmarked = { text: own.text ?? null, imageTables: own.imageTables ?? 0 };
+        Object.assign(own, { text: 'none', imageTables: 0, notRetrieved: true });
+      });
       rmSync(formFile(topic, paper.id), { force: true });
       return { notRetrieved: paper.id, title: paper.title, undo: `research fetch ${topic} --paper ${paper.id}` };
     });
   }
-  if (marked) update(topic, (now) => { delete now.records[o.paper].notRetrieved; });
+  // The mark may sit on a duplicate: each gets back what it had before, and the fetch below asks about the records as they are now.
+  if (marked) review = update(topic, (now) => {
+    for (const m of Object.values(now.records).filter((c) => c.id === o.paper || c.duplicateOf === o.paper)) {
+      const own = m.own ?? m;
+      if (!own.notRetrieved) continue;
+      Object.assign(own, own.unmarked ?? { text: null });
+      delete own.notRetrieved; delete own.unmarked;
+    }
+    if (now.records[o.paper].own) repool(now, o.paper);
+    return now;
+  });
   else if (o.paper !== undefined || o.file !== undefined) {
     if (!o.paper || !o.file) fail('--paper and --file go together');
     const record = known(review, o.paper);
@@ -431,10 +475,13 @@ async function fetchPapers(topic, o) {
     if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
     update(topic, (now) => {
       // A form made from the earlier file would count as finished.
-      if (!existsSync(file(record)) || readFileSync(file(record), 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
-      writeFileSync(file(record), text);
-      Object.assign(now.records[record.id], { text: 'pdf', imageTables: 0 });
-      delete now.records[record.id].notRetrieved;
+      const shown = file(now.records[record.id]);
+      if (!existsSync(shown) || readFileSync(shown, 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
+      writeFileSync(join(dir, `${record.id}.txt`), text);
+      setText(now, record.id, (own) => {
+        Object.assign(own, { text: 'pdf', imageTables: 0 });
+        delete own.notRetrieved; delete own.unmarked;
+      });
     });
     // A note, not a refusal: a PDF text layer can be poor.
     const plain = (s) => words(s.normalize('NFKD').replace(/\p{M}/gu, '')).filter((w) => w.length >= 4);
@@ -474,16 +521,16 @@ async function fetchPapers(topic, o) {
     }
     report(update(topic, (now) => {
       const paper = now.records[r.id];
-      if (paper.text !== 'pdf') { // a file attached meanwhile wins
-        Object.assign(paper, { text: full ? 'full' : paper.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
-        if (paper.text !== 'none') {
-          const content = full?.text ?? `${paper.title}\n${paper.abstract}`;
-          // A form made from the earlier text would count as finished.
-          if (existsSync(file(paper)) && readFileSync(file(paper), 'utf8') !== content) rmSync(formFile(topic, paper.id), { force: true });
-          writeFileSync(file(paper), content);
-        }
+      if (paper.text === 'pdf' || paper.notRetrieved) return paper; // a file attached or a mark set meanwhile wins
+      const text = full ? 'full' : paper.abstract ? 'abstract' : 'none';
+      if (text !== 'none') {
+        const content = full?.text ?? `${paper.title}\n${paper.abstract}`;
+        const own = join(dir, `${paper.id}.txt`);
+        // A form made from the earlier text would count as finished.
+        if (existsSync(file(paper)) && readFileSync(file(paper), 'utf8') !== content) rmSync(formFile(topic, paper.id), { force: true });
+        writeFileSync(own, content);
       }
-      return paper;
+      return setText(now, paper.id, (own) => Object.assign(own, { text, imageTables: full?.imageTables ?? 0 }));
     }), link);
   }
   if (done.failed.length) {
@@ -534,12 +581,12 @@ async function websearch(topic) {
   return { found: data.papers.length, confirmed: records.length, added, unmatched: unmatched.map((u) => u.title), ...(failed.length ? { failed } : {}), also_seen: data.also_seen };
 }
 
-const paperFile = (topic, id) => join(folder(topic), 'papers', `${id}.txt`);
+const paperFile = (topic, record) => join(folder(topic), 'papers', textFile(record));
 const formFile = (topic, id) => join(folder(topic), 'extract', `${id}.json`);
 const readable = (review) => live(review).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
-function paperOf(topic, id) {
-  if (!existsSync(paperFile(topic, id))) fail('the paper text is missing: run fetch again');
-  return readFileSync(paperFile(topic, id), 'utf8');
+function paperOf(topic, record) {
+  if (!existsSync(paperFile(topic, record))) fail('the paper text is missing: run fetch again');
+  return readFileSync(paperFile(topic, record), 'utf8');
 }
 // A form that cannot be read is never overwritten: it may hold corrections made by hand.
 // An older one is: with `redo` it counts as absent, otherwise it is named.
@@ -596,11 +643,11 @@ async function suggest(topic, o) {
   if (second) {
     // One paper a worker, on its full text.
     const noText = [];
-    for (const r of todo) (['full', 'pdf'].includes(r.text) && existsSync(paperFile(topic, r.id)) ? queue : noText).push({ records: [r] });
+    for (const r of todo) (['full', 'pdf'].includes(r.text) && existsSync(paperFile(topic, r)) ? queue : noText).push({ records: [r] });
     if (noText.length) notes.push(`no full text, so no suggestion (fetch, or fetch --paper --file): ${noText.map(nameOf).join(', ')}`);
   } else for (let i = 0; i < todo.length; i += BATCH) queue.push({ records: todo.slice(i, i + BATCH) });
   await lanes(queue, 'suggest', failed, async ({ records }, model) => {
-    const { found, invented } = await suggestRecords({ question: before.question, records, model, ...(second ? { text: paperOf(topic, records[0].id) } : {}) });
+    const { found, invented } = await suggestRecords({ question: before.question, records, model, ...(second ? { text: paperOf(topic, records[0]) } : {}) });
     update(topic, (review) => {
       for (const [id, suggestion] of found) if (review.records[id]) review.records[id][key] = { ...suggestion, model };
     });
@@ -627,7 +674,7 @@ async function extract(topic) {
     } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
   }
   await lanes(queue, 'extract', failed, async ({ record, older }, model) => {
-    const { saved, note } = await extractPaper({ record, text: paperOf(topic, record.id), model });
+    const { saved, note } = await extractPaper({ record, text: paperOf(topic, record), model });
     writeJson(formFile(topic, record.id), saved);
     lines.push([summary(saved), older && 'redone, its form was an older one', note].filter(Boolean).join('; '));
   });
@@ -641,7 +688,7 @@ function verify(topic) {
       const saved = readForm(topic, record.id);
       if (!saved) continue;
       if (saved.text !== record.text) fail(`the form was made from ${saved.text} text, the paper is now ${record.text}: run extract`);
-      checkForm(saved, paperOf(topic, record.id));
+      checkForm(saved, paperOf(topic, record));
       writeJson(formFile(topic, record.id), saved);
       lines.push(summary({ ...saved, id: record.id }));
     } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
@@ -652,13 +699,13 @@ function verify(topic) {
 // Included papers in reference order, each with its form rechecked against the paper text as it is now.
 export function gather(topic, review) {
   return included(review).sort((a, b) => a.ref - b.ref).map((record) => {
-    const text = existsSync(paperFile(topic, record.id)) ? readFileSync(paperFile(topic, record.id), 'utf8') : '';
+    const text = existsSync(paperFile(topic, record)) ? readFileSync(paperFile(topic, record), 'utf8') : '';
     try {
       if (!['full', 'abstract', 'pdf'].includes(record.text)) fail('no text');
       const saved = readForm(topic, record.id);
       if (!saved) fail('run extract');
       if (saved.text !== record.text) fail(`the form was made from ${saved.text} text, the paper is now ${record.text}: run extract`);
-      return { record, text, form: checkForm(saved, paperOf(topic, record.id)) };
+      return { record, text, form: checkForm(saved, paperOf(topic, record)) };
     } catch (error) { return { record, text, why: oneLine(error) }; }
   });
 }
@@ -693,7 +740,7 @@ const keyOf = (s) => `${s.under}\n${s.text}`;
 
 // What is saved for one paper against what the summary and the paper say now.
 function auditState(topic, record, mine) {
-  const text = paperOf(topic, record.id);
+  const text = paperOf(topic, record);
   const paper = createHash('sha256').update(text).digest('hex');
   let saved = null;
   try { saved = readJsonFile(auditFile(topic, record.id)); } catch { /* none, or unreadable: audit again */ }
