@@ -102,3 +102,36 @@ The two AI screeners together kept **9 of the 10** trials (90%). The pass mark w
 **What this means.** AI suggestions must not be used to leave out records unseen. In this tool they cannot: people decide every record.
 
 **Changed afterwards:** at title and abstract, an outcome the abstract does not mention now makes a record "unsure", never "exclude". Whether that is enough is not shown yet: repeating this review would test the rule on the case it was written for, so it needs a different published review.
+
+## A second published review, for the changed screening rule (chosen 30 December 2026)
+
+Written and committed before any screening. Results are not yet in.
+
+**Review:** Taylor, Kerrison, Herrmann and Stoffel. "Effectiveness of behavioural economics-based interventions to improve colorectal cancer screening participation: A rapid systematic review of randomised controlled trials". Preventive Medicine Reports 2022;26:101747. DOI 10.1016/j.pmedr.2022.101747, PMC8914541, CC BY 4.0. It includes 30 randomised trials.
+
+**How it was chosen.** The same list of 150 articles, in the same order, going on from position 8, with the same conditions, except that RoB 2 per domain was not needed this time. Ten were checked:
+
+| Position | Article | Outcome |
+|---|---|---|
+| 8 | PMC12734792 | 3 included trials |
+| 9 | PMC11654421 | its PubMed strategy finds 7 of its 11 trials |
+| 10 | PMC12477414 | no PubMed strategy printed, only a description of the terms |
+| 11 | PMC8220855 | the strategy is in a supplement, not printed in the article |
+| 12 | PMC11619856 | 1,228 records |
+| 13 | PMC10052563 | 5 records |
+| 14 | PMC12094062 | 119 records |
+| 15 | PMC11646476 | 66 records |
+| 16 | PMC12445534 | 163 records |
+| 17 | PMC8914541 | **used** |
+
+No abstract or full text of an included trial was read to choose.
+
+**Search.** The last and widest of the three PubMed strings the review prints (it built its search by adding terms), in PubMed, limited to records entered by 31 May 2021, the month of the review's search: **560 records**. **20 of the 30 included trials are found**, matched by PubMed ID. Screening can only be judged on those 20.
+
+**Pass mark, fixed in advance:** the AI suggestions (kept by Gemini or by Claude; "maybe" or "unsure" counts as kept) keep at least 95% of the included trials that the search found. With 20 trials this means at least 19.
+
+**Also reported, without a pass mark:**
+- each AI alone;
+- the share of records each would exclude.
+
+**Limits of this test.** The review is a rapid one on a screening-participation question, not a drug or treatment effect. Its strings carry no field tags, so PubMed's own term mapping, which may have changed since 2021, decides what they match; the search finds only two thirds of the review's trials.
