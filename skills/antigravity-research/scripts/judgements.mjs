@@ -697,7 +697,7 @@ export function withdrawJudgements(review, kind, outcome, reviewer) {
   for (const [key, design] of Object.entries((kind !== 'grade' && review.judgements?.design) || {})) {
     const mine = design.confirmed?.[who];
     // A correction to the other tool is what that tool waits for: it stays.
-    if (!mine || toolFor(mine.judgement) !== kind || all.some(([k, e]) => k.endsWith(`|${key}`) && e.confirmed?.[who])) continue;
+    if (!mine || (toolFor(mine.judgement) ?? kind) !== kind || all.some(([k, e]) => k.endsWith(`|${key}`) && e.confirmed?.[who])) continue;
     delete design.confirmed[who];
     removed.add(design.trial);
   }

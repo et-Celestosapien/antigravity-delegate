@@ -253,6 +253,11 @@ async function bias(topic, o) {
     if (known && judgements.toolFor(known) !== tool) { skipped.push(`${t.label}: ${judgements.misfit(known, review, outcome, !!design.value)}`); continue; }
     const current = t.entry && JSON.stringify(t.entry.basis) === JSON.stringify(judgements.basisOf(review, t, t.entry.tool));
     if (!only && current && t.entry.tool === tool && (!known || (t.entry.variant ?? '') === (['cluster', 'crossover'].includes(known) ? known : ''))) continue;
+    // Out of date, its answers no longer count and it is drafted anew; otherwise one person's design must not wipe another's work.
+    if (current && judgements.answeredBy(t.entry).length) {
+      skipped.push(`${t.label}: its design is now "${known}", but the draft holds judgements of ${judgements.answeredBy(t.entry).join(' and ')}: ${withdrawal(topic, t.entry, outcome)} first`);
+      continue;
+    }
     queue.push({ ...t, design: known });
   }
   await lanes(queue, 'bias', failed, async (trial, model) => {
@@ -268,8 +273,8 @@ async function bias(topic, o) {
       if (!done.entry) return;
       const map = (state.bias ??= {});
       const key = judgements.biasKey(outcome, trial);
-      // Judged meanwhile under the other tool: left as it is.
-      if (map[key] && map[key].tool !== tool && judgements.answeredBy(map[key]).length) return;
+      // Judged meanwhile: left as it is.
+      if (map[key] && (map[key].tool !== tool || JSON.stringify(map[key].basis) === JSON.stringify(done.entry.basis)) && judgements.answeredBy(map[key]).length) return;
       map[key] = { ...done.entry, ...(map[key]?.tool === tool && map[key].confirmed ? { confirmed: map[key].confirmed } : {}) };
     });
   });

@@ -528,6 +528,24 @@ test('I5: a draft with anyone\'s answers is never replaced by the other tool', a
   assert.equal(s.review().judgements.bias['overallsurvival|med101'].tool, 'rob2');
 });
 
+test('one reviewer\'s design correction does not draft over another\'s judgements, and can be withdrawn', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  s.replies({ bias: { [A]: drafted(A) } });
+  ok(await s.confirm('cd', s.filled(ok(await s.bias('rob2', '--reviewer', 'cd')).sheet, { [`${A}|D1`]: 'accept' })));
+  const sheet = ok(await s.bias('rob2', '--reviewer', 'ab')).sheet;
+  const design = async (kind) => ok(await s.confirm('ab', s.filled(sheet, { [`${A}|design`]: [kind, `the methods say ${kind}`] })));
+  const before = s.review().judgements.bias['overallsurvival|med101'];
+  await design('cluster');
+  const calls = s.calls().length;
+  assert.match(ok(await s.bias('rob2')).skipped[0], /judgements of CD.*withdraw a --tool rob2 .*--reviewer CD/);
+  assert.equal(s.calls().length, calls);
+  assert.deepEqual(s.review().judgements.bias['overallsurvival|med101'].confirmed.CD, before.confirmed.CD);
+  await design('other');
+  ok(await s.systematic('withdraw', 'a', '--tool', 'rob2', '--outcome', 'overall survival', '--reviewer', 'ab', '--yes'));
+  assert.equal(s.review().judgements.design.med101.confirmed?.AB, undefined);
+});
+
 test('I6: one outcome however it is typed, with one spelling on the sheet', async (t) => {
   const s = sandbox(t);
   await s.start({ question: 'q' });
