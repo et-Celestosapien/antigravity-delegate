@@ -205,7 +205,7 @@ function sheetCommand(topic, o) {
   protocolFirst(review);
   const pass = passOf(o);
   const reviewer = initials(o.reviewer);
-  if (!atPass(review, pass).length) fail(pass === 2 ? 'no record is agreed as include or maybe at pass 1' : 'no records yet: search first');
+  if (!atPass(review, pass).length) fail(pass === 2 ? 'no record is agreed as include or maybe at pass 1, or all of those are marked not retrieved' : 'no records yet: search first');
   let withAi = []; let alone;
   if (o['with-ai']) {
     // Both views or none, so that neither AI is asked after the other's was shown.
@@ -283,7 +283,7 @@ const failures = (failed) => {
 const withdrawal = (topic, entry, outcome) => judgements.answeredBy(entry).map((who) => `systematic withdraw ${topic} --tool ${entry.tool} --outcome "${outcome}" --reviewer ${who} --yes`).join('; ');
 
 async function bias(topic, o) {
-  opened(topic);
+  protocolFirst(load(opened(topic)));
   const tool = Object.hasOwn(judgements.TOOLS, o.tool ?? '') ? o.tool : fail('--tool must be rob2 (randomised trials) or robins-i (others)');
   const outcome = outcomeOf(topic, o);
   if (o.reviewer) initials(o.reviewer);
@@ -345,7 +345,7 @@ async function bias(topic, o) {
 }
 
 async function grade(topic, o) {
-  opened(topic);
+  protocolFirst(load(opened(topic)));
   const outcome = outcomeOf(topic, o);
   if (o.reviewer) initials(o.reviewer);
   const review = load(topic);
@@ -380,7 +380,7 @@ const gradeLines = (review, outcome) => judgements.bodies(review, outcome).bodie
 });
 
 function confirmCommand(topic, o) {
-  opened(topic);
+  protocolFirst(load(opened(topic)));
   const reviewer = initials(o.reviewer);
   if (!o.file) fail('--file <csv> is required');
   const rows = parseCsv(readFileSync(o.file));

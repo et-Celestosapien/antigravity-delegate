@@ -149,7 +149,7 @@ test('status: every stage, without a model and without a change, and it agrees w
   assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.optional && /research suggest a/.test(w.run)));
   await s.judge(1, 'AB', 'include');
   now = await same();
-  assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.optional && /second reviewer/.test(w.who)));
+  assert.ok(step(now, 'screening pass 1').waiting.some((w) => !w.optional && /second reviewer/.test(w.who)));
   await s.judge(1, 'CD', 'exclude');
   now = await same();
   assert.match(runs(now, 'screening pass 1'), /systematic agree a --pass 1/);
@@ -202,4 +202,109 @@ test('status: drafts waiting for Claude or for a person', async (t) => {
   assert.equal(now.report.ready, false);
   assert.match(now.report.refusedBecause, /judgements wait for a person/);
   assert.ok(step(now, 'risk of bias').waiting.length);
+});
+
+const human = (verdict, who = ['AB', 'CD']) => Object.fromEntries(who.map((w) => [w, { verdict, reason: verdict === 'exclude' ? 'no' : '' }]));
+// Two databases, a protocol, one record people excluded: the report calls this a systematic review.
+function screened(s, databases = ['PubMed', 'Embase']) {
+  const review = s.state();
+  review.protocol = { versions: [{ file: 'protocol-1.md', date: '2026-12-01' }] };
+  review.searches = databases.map((source) => ({ source, query: 'q', date: '2026-12-01', hits: 1, taken: 1, cut: false }));
+  review.records = { R1: { id: 'R1', title: 'Zinc', authors: 'A', year: '2020', journal: '', abstract: '', trialIds: [], pubTypes: [], foundBy: [], group: '', status: 'excluded', sources: [{ name: 'PubMed', id: '1' }], human: { 1: human('exclude') }, agreed: { 1: { verdict: 'exclude', reason: 'no', by: 'AB + CD' } } } };
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+}
+
+test('finish: the title says systematic exactly when the report would, else it names what is missing', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  writeFileSync(join(s.dir, 'summary.md'), '# Systematic review: a\n\nDraft: verify before clinical use.\n');
+  const titled = async () => { const r = await s.research('finish', 'a'); return (r.out + r.err).split('\n').filter((l) => l.startsWith('line 1:')).join(); };
+  screened(s);
+  assert.equal(await titled(), '');
+  screened(s, ['CENTRAL', 'Cochrane Library', 'Cochrane Central Register of Controlled Trials', 'Cochrane (CENTRAL)']);
+  assert.match(await titled(), /cannot be called systematic.*1 database was searched/);
+  screened(s, ['Web of Science', 'Web of Knowledge']);
+  assert.match(await titled(), /1 database/);
+  screened(s, ['PubMed Central', 'CENTRAL']);
+  assert.equal(await titled(), '');
+  const review = s.state();
+  delete review.records.R1.agreed;
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+  assert.match(await titled(), /cannot be called systematic.*open at pass 1|not up to date/);
+});
+
+test('one reviewer: status waits for the second, also after a withdrawn sheet; agree says what one person settled', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.protocol();
+  await s.load();
+  await s.load('Embase', paper(1, 'Zinc for colds in adults').replace('PM  - 1', 'ID  - e1'));
+  await s.ok(s.systematic('dedupe', 'a'));
+  const real = (now) => step(now, 'screening pass 1').waiting.filter((w) => !w.optional);
+  const alone = async () => {
+    const now = await s.status();
+    assert.equal(now.step, 'screening pass 1');
+    assert.deepEqual(real(now).map((w) => w.who), ['a second reviewer']);
+    assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.optional && w.who === 'the user' && /only if one reviewer is all there will be/.test(w.what) && /agree a --pass 1/.test(w.run)));
+    assert.match(now.report.refusedBecause, /only if one reviewer is all there will be/);
+  };
+  await s.judge(1, 'AB', 'exclude');
+  await alone();
+  await s.judge(1, 'CD', 'exclude');
+  assert.equal((await s.ok(s.systematic('agree', 'a', '--pass', '1'))).json.settledOnOnePerson, 0);
+  await s.ok(s.systematic('withdraw', 'a', '--pass', '1', '--reviewer', 'AB', '--yes'));
+  await alone();
+  // The user's own choice: then the second reviewer no longer holds anything up.
+  assert.equal((await s.ok(s.systematic('agree', 'a', '--pass', '1'))).json.settledOnOnePerson, 2);
+  const now = await s.status();
+  assert.deepEqual(real(now), []);
+  assert.ok(step(now, 'screening pass 1').waiting.some((w) => w.who === 'a second reviewer'));
+});
+
+test('a report nobody can get: marked by hand, needs no verdict, counted as not retrieved, and the way back', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  await s.protocol();
+  await s.load();
+  await s.load('Embase', paper(3, 'Aspirin in pregnancy'));
+  const mark = (id, ...more) => s.research('fetch', 'a', '--paper', id, ...more);
+  for (const who of ['AB', 'CD']) await s.judge(1, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '1'));
+  // Nothing fetched: full texts come first, no reviewer is asked to judge.
+  let now = await s.status();
+  assert.equal(now.step, 'full texts');
+  assert.deepEqual(step(now, 'screening pass 2').waiting.filter((w) => !w.optional), []);
+  assert.match(now.report.refusedBecause, /never fetched/);
+  await s.ok(s.research('fetch', 'a'));
+  const [one, two, three] = Object.keys(s.state().records);
+  assert.match(runs(await s.status(), 'full texts'), /--not-retrieved/);
+  assert.equal((await s.ok(mark(one, '--not-retrieved'))).json.notRetrieved, one);
+  await s.ok(s.research('fetch', 'a'));
+  assert.equal(s.state().records[one].text, 'none');
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  assert.equal(s.state().records[one].human[2], undefined);
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const report = (await s.ok(s.systematic('report', 'a'))).json;
+  assert.deepEqual([report.counts.notRetrieved, report.counts.assessed], [1, 2]);
+  // Judged reports are not marked away.
+  const refused = await mark(two, '--not-retrieved');
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /AB and CD.*full text.*systematic withdraw a --pass 2/);
+  assert.equal(s.state().records[two].human[2].AB.verdict, 'include');
+  // Back again, with the file or by fetching.
+  await s.ok(mark(one, '--file', s.file('one.txt', 'Zinc for colds in adults\ntext')));
+  assert.deepEqual([s.state().records[one].text, s.state().records[one].notRetrieved], ['pdf', undefined]);
+  await s.ok(s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'AB', '--yes'));
+  await s.ok(s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'CD', '--yes'));
+  await s.ok(mark(three, '--not-retrieved'));
+  await s.ok(mark(three));
+  assert.deepEqual([s.state().records[three].text, s.state().records[three].notRetrieved], ['abstract', undefined]);
+});
+
+test('no protocol: bias, grade and confirm wait for it too', async (t) => {
+  const s = sandbox(t);
+  await s.start();
+  for (const args of [['bias', 'a', '--tool', 'rob2', '--outcome', 'x'], ['grade', 'a', '--outcome', 'x'], ['confirm', 'a', '--reviewer', 'AB', '--file', s.file('x.csv', 'id')]]) {
+    assert.match((await s.systematic(...args)).err, /systematic protocol a --file/, args[0]);
+  }
 });

@@ -1,7 +1,7 @@
 // PRISMA 2020: the counts, the flow diagram and the report files, all from what is recorded. Nothing is typed in or computed from a result.
 import { readFileSync } from 'node:fs';
 import { findDuplicates, goesOn, trialKey } from './duplicates.mjs';
-import { bodies, draftId, openJudgements, trialsOf } from './judgements.mjs';
+import { biasState, bodies, draftId, gradeJudged, openJudgements, outcomesOf, trialsOf } from './judgements.mjs';
 import { agree, atPass } from './sheets.mjs';
 import { live, toCsv, verified } from './tables.mjs';
 
@@ -27,7 +27,13 @@ export function* waiting(review) {
   // Agreement is worked out afresh on a copy: what is stored must be what agree would settle today.
   for (const pass of [1, 2]) {
     const step = `screening pass ${pass}`;
-    const wanted = wantedAt(review, pass);
+    let wanted = wantedAt(review, pass);
+    // Nothing is asked of reviewers about a text nobody has fetched.
+    const toFetch = pass === 2 ? wanted.filter((r) => !r.text && !r.human?.[2]) : [];
+    if (toFetch.length) {
+      yield { step: 'full texts', text: `never fetched, run research fetch ${t}: ${some(toFetch.map((r) => r.id))}` };
+      wanted = wanted.filter((r) => !toFetch.includes(r));
+    }
     const bad = atPass(review, pass).filter((r) => pass === 2 && !r.retracted && r.text === 'none' && r.status === 'included').map((r) => r.id);
     if (bad.length) yield { step, text: `included at pass 2 with no text at all: attach it (research fetch ${t} --paper <id> --file <pdf>) or exclude it: ${some(bad)}` };
     if (!wanted.length) continue;
@@ -39,7 +45,11 @@ export function* waiting(review) {
     const open = wanted.filter((r) => !copy.records[r.id].agreed?.[pass]?.verdict).map((r) => r.id);
     if (open.length) { yield { step, text: `open at pass ${pass}: judged by fewer reviewers (systematic sheet ${t} --pass ${pass} --reviewer <initials> --new, then collect) or in disagreement (systematic agree ${t} --pass ${pass}, then --file): ${some(open)}` }; continue; }
     const stale = wanted.filter((r) => r.agreed?.[pass]?.verdict !== copy.records[r.id].agreed[pass].verdict).map((r) => r.id);
-    if (stale.length) { yield { step, text: `the agreement of pass ${pass} is not up to date, run systematic agree ${t} --pass ${pass}: ${some(stale)}` }; continue; }
+    if (stale.length) {
+      const one = new Set(wanted.flatMap((r) => Object.keys(r.human[pass]))).size < 2;
+      yield { step, text: `${one ? `only one reviewer has judged pass ${pass}: the second judges too (systematic sheet ${t} --pass ${pass} --reviewer <initials>, then collect); only if one reviewer is all there will be, run systematic agree` : `the agreement of pass ${pass} is not up to date, run systematic agree`} ${t} --pass ${pass}: ${some(stale)}` };
+      continue;
+    }
     if (pass === 2) {
       // Reasons at full text are published, so they too are those of today.
       const excluded = wanted.filter((r) => r.agreed[2].verdict === 'exclude');
@@ -70,7 +80,9 @@ export const kindOf = (name) => (/cochrane|\bcentral\b/i.test(name) ? 'database'
 // One database under its several names and platforms; Europe PMC and PubMed hold MEDLINE.
 export function databaseKey(name) {
   const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest|com|core collection)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  return /europe ?pmc|pubmed|medline/.test(bare) ? 'medline' : bare || name.toLowerCase();
+  if (/europe ?pmc|pubmed|medline/.test(bare)) return 'medline';
+  if (/^central\b|^cochrane( central( register.*)?| library)?$|register of controlled trials/.test(bare)) return 'central';
+  return bare.replace('web of knowledge', 'web of science') || name.toLowerCase();
 }
 
 // Where one record ends up: exactly one box.
@@ -165,7 +177,15 @@ function standingOf(review) {
     const alone = judged.filter((who) => who.length === 1);
     return alone.length ? [`Pass ${pass} (${pass === 1 ? 'title and abstract' : 'full text'}): ${alone.length} of ${plural(judged.length, 'record')} ${alone.length === 1 ? 'was' : 'were'} judged by one person only (${[...new Set(alone.flat())].sort().join(', ')}).`] : [];
   }).join(' ');
-  return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single };
+  // Risk of bias and certainty: what one person alone confirmed.
+  const outcomes = outcomesOf(review);
+  const rests = [['Risk of bias', outcomes.flatMap((o) => biasState(review, o))], ['Certainty', outcomes.flatMap((o) => bodies(review, o).bodies.filter((b) => b.trials.length).map((b) => gradeJudged(review, o, b)))]]
+    .map(([what, list]) => {
+      const done = list.filter((s) => s.why === '');
+      const alone = done.filter((s) => s.by.length === 1);
+      return alone.length ? `${what}: ${alone.length} of ${plural(done.length, 'judgement')} ${alone.length === 1 ? 'rests' : 'rest'} on one person only (${[...new Set(alone.flatMap((s) => s.by))].sort().join(', ')}).` : '';
+    });
+  return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single: [single, ...rests].filter(Boolean).join(' '), screening: single, bias: rests[0], certainty: rests[1] };
 }
 // A protocol stored after anyone, person or model, had begun to screen is said to be late wherever the review is described.
 const lateNote = (review) => (review.protocol?.versions?.[0].afterScreening ? 'The protocol was stored after screening had begun.' : '');
@@ -300,7 +320,8 @@ function checklistMd(review, standing, assessed, extracted) {
   const items = readFileSync(new URL('../references/prisma-checklist.md', import.meta.url), 'utf8').split(/\r?\n/).filter((l) => /^\| \d/.test(l)).map((l) => l.split('|').map((c) => c.trim()).slice(1, 4));
   const versions = review.protocol?.versions ?? [];
   const where = answered(assessed, extracted, versions);
-  const note = (item) => (item === '1' && standing.missing.length ? ` (not met: ${standing.missing.join(' and ')})` : item === '8' && standing.single ? ` (${standing.single})` : '');
+  const one = { 8: standing.screening, 11: standing.bias, 15: standing.certainty };
+  const note = (item) => (item === '1' && standing.missing.length ? ` (not met: ${standing.missing.join(' and ')})` : one[item] ? ` (${one[item]})` : '');
   const excluded = live(review).filter((r) => goesOn(r) && box(r)[0] !== 'included');
   return ['# PRISMA 2020 checklist', '', 'Items: Page MJ et al. BMJ 2021;372:n71, CC BY 4.0, wording shortened (https://doi.org/10.1136/bmj.n71).', '',
     ...[notCalled(standing), lateNote(review), standing.single, cutNote(review), assessed ? '' : 'Risk of bias and certainty were not assessed.'].filter(Boolean).flatMap((s) => [s, '']),
@@ -409,6 +430,11 @@ function aiUseMd(review, papers, standing, assessed, summary) {
     `- Registry entries and papers grouped as one study by their registration number: ${records.filter((r) => r.linked).length} record(s).`,
     ...suggestions.map(({ ai, pass, given }) => `- The ${plural(given.length, 'suggestion')} of ${ai} at pass ${pass} are not themselves checked: people's own verdicts decide.`), '');
   return lines.join('\n');
+}
+
+// What keeps this review from being called systematic, by the report's own rules; '' when nothing does.
+export function notSystematic(review) {
+  try { return buildReport(review, []).missing.join(' and '); } catch (error) { return error.message.replace(/\s*\n\s*/g, ' '); }
 }
 
 // Every report file as text, or a refusal that names what is still open.

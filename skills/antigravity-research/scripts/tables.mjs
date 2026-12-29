@@ -228,14 +228,17 @@ function checkReferences(section, papers, citedRefs) {
   return [...wrong, ...missing.map((n) => `[${n}] is cited but has no entry under References`)];
 }
 
-export function checkSummary(summary, review, papers) {
+// `uncalled`: for a systematic review, what keeps the report from calling it one ('' when nothing does).
+export function checkSummary(summary, review, papers, uncalled = 'not a systematic review') {
   const lines = linesOf(summary);
   const problems = [];
   const report = (line, what, text) => problems.push(`line ${line}: ${what}: "${squeeze(text)}"`);
 
   // Only the title and first heading: an included paper may well be a systematic review.
   for (const i of new Set([lines.findIndex((l) => l.trim()), lines.findIndex((l) => /^\s{0,3}#/.test(l))])) {
-    if (i >= 0 && /(?<!\bnot (?:a |a full )?)systematic(?:ally)?[\s-]+(?:\w+[\s-]+)?review/i.test(lines[i])) report(i + 1, 'this review is not a systematic review', lines[i]);
+    if (i >= 0 && /(?<!\bnot (?:a |a full )?)systematic(?:ally)?[\s-]+(?:\w+[\s-]+)?review/i.test(lines[i]) && (!review.systematic || uncalled)) {
+      report(i + 1, review.systematic ? `this review cannot be called systematic (${uncalled})` : 'this review is not a systematic review', lines[i]);
+    }
   }
 
   const sources = new Map(papers.map((p) => {

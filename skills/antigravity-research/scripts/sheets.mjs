@@ -67,7 +67,8 @@ export function initials(value) {
   return who;
 }
 
-export const atPass = (review, pass) => live(review).filter((r) => pass === 1 || goesOn(r));
+// A report marked as not retrieved is judged by nobody at full text.
+export const atPass = (review, pass) => live(review).filter((r) => pass === 1 || (goesOn(r) && !r.notRetrieved));
 const entries = (r, pass) => Object.entries(r.human?.[pass] ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
 export const GEMINI = { 1: 'suggestion', 2: 'fullSuggestion' };
 // What the `sheet` column says, so that a sheet is read only as what it was written for.
@@ -121,6 +122,7 @@ function recordOf(review, pass, { row, id, decision }, seen, problems) {
   if (seen.has(id)) { problems.push(`row ${row}: ${id} is in row ${seen.get(id)} too`); return null; }
   seen.set(id, row);
   const kept = record.duplicateOf ? review.records[record.duplicateOf] : record;
+  if (pass === 2 && decision && kept.notRetrieved) { problems.push(`row ${row}: ${kept.id} is marked as not retrieved: empty this row, or attach its file (research fetch --paper ${kept.id} --file)`); return null; }
   if (pass === 2 && decision && !goesOn(kept)) { problems.push(`row ${row}: ${kept.id} is not agreed as include or maybe at pass 1, so it is not in pass 2`); return null; }
   return kept;
 }
@@ -386,6 +388,7 @@ export function agree(review, pass, { semicolon } = {}) {
     if (state?.split || open.at(-1) === id) listed.push({ id, said: state?.said });
   }
   const now = atPass(review, pass);
+  const onOne = now.filter((r) => r.agreed?.[pass]?.verdict && !r.agreed[pass].settled && !r.agreed[pass].by.includes(' + ')).length;
   const tally = Object.fromEntries(['include', 'maybe', 'exclude'].map((v) => [v, now.filter((r) => r.agreed?.[pass]?.verdict === v).length]));
   const some = (ids) => ({ count: ids.length, ids: ids.slice(0, 20) });
   const trial = (e) => (pass === 2 ? [e] : []);
@@ -395,7 +398,7 @@ export function agree(review, pass, { semicolon } = {}) {
     reply: {
       pass, records: records.length, reviewers: Object.fromEntries(reviewers.map((w) => [w, records.filter((r) => r.human?.[pass]?.[w]).length])),
       ...(reviewers.length === 1 ? { oneReviewer: `only ${reviewers[0]} has judged: settled by that one reviewer, and the report must say so` } : {}),
-      agreed: tally, disagreements: some(listed.map((x) => x.id)), ...(renamed.length ? { differentTrialNames: some(renamed) } : {}), judgedByFewer: some(fewer),
+      agreed: tally, settledOnOnePerson: onOne, disagreements: some(listed.map((x) => x.id)), ...(renamed.length ? { differentTrialNames: some(renamed) } : {}), judgedByFewer: some(fewer),
       kappa: reviewers.length === 2 ? kappa(records, pass, reviewers) : `Cohen's kappa is for two reviewers, not ${reviewers.length}`,
     },
     disagreements,

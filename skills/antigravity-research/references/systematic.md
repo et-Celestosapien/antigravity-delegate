@@ -31,14 +31,16 @@ Then draft `protocol.md` with the user. Cover what PROSPERO asks for, in your ow
 ```
 systematic protocol <topic> --file <protocol.md>
 ```
-It stores a copy with date and hash. AI suggestions, sheets and `collect` are refused until then. A second `protocol` is refused; every change is an amendment, given as a new file:
+It stores a copy with date and hash. AI suggestions, sheets, `collect`, `bias`, `grade` and `confirm` are refused until then. A second `protocol` is refused; every change is an amendment, given as a new file:
 ```
 systematic amend <topic> --file <new protocol.md> --reason "<why>"
 ```
 Every version and a `.diff` are kept, and the report lists them (item 24c). After screening began an amendment is still allowed and is marked so: say this to the user before amending. An older review that already has decisions but no protocol: store it now; decisions are kept and the report says it came late.
 
+**Changed criteria after records were decided.** `status` cannot see this: decided records stay decided. Ask the user which passes it touches, then give each reviewer a **full** sheet, without `--new` (`systematic sheet <topic> --pass 1 --reviewer <initials>`). It holds their earlier answers; they change what the new criteria change and leave the rest, save, and you `collect` and `agree` again. A changed verdict replaces the earlier stored answer (the earlier sheet files stay in the folder) and reopens that record's agreement. An emptied cell keeps the old answer.
+
 ## 2. Search
-At least two databases are needed. **Europe PMC and PubMed count as one**, both hold MEDLINE, and a trial register is not a database. So the user must run at least one of Embase, CENTRAL, Scopus or Web of Science (or another database) and give you the export.
+At least two databases are needed. **Europe PMC and PubMed count as one**, both hold MEDLINE; CENTRAL under any of its names (Cochrane Library) is one; a trial register is not a database. So the user must run at least one of Embase, CENTRAL, Scopus or Web of Science (or another database) and give you the export.
 
 What you can search:
 ```
@@ -90,11 +92,12 @@ A refusal names the row; the reviewer fixes it. When both are in:
 ```
 systematic agree <topic> --pass 1
 ```
+With one reviewer's answers alone, `agree` settles every record on that one person (`settledOnOnePerson` says how many). Run it so **only if the user says one reviewer is all there will be**; until then `status` waits for the second.
 It settles equal answers, gives Cohen's kappa and writes a sheet of the disagreements. The reviewers settle those together, filling `decision`, `reason` and `by` (both initials); then:
 ```
 systematic agree <topic> --pass 1 --file <filled disagreements.csv>
 ```
-A reviewer who wants their answers back out: `systematic withdraw <topic> --pass 1 --reviewer <initials>` shows what would go; add `--yes` only when they confirm.
+A reviewer who wants their answers back out: `systematic withdraw <topic> --pass 1 --reviewer <initials>` shows what would go; add `--yes` only when they confirm. Then `collect` their new sheet **before** `agree`, or the other reviewer's answers would be settled alone.
 
 ## 5. Full texts
 ```
@@ -104,10 +107,16 @@ Only open-access text can be downloaded. Give the user the links for the rest an
 ```
 research fetch <topic> --paper <id> --file <paper.pdf>
 ```
-Their text goes to Google when a worker reads it: say so before the first. A paper with no text at all counts as not retrieved. Check a PDF as SKILL.md step 5 says.
+Their text goes to Google when a worker reads it: say so before the first. Check a PDF as SKILL.md step 5 says. A paper with no text at all counts as not retrieved.
+
+A paywalled paper usually still has an abstract, and then it counts as read and assessed. When the user says the full text cannot be got, mark it:
+```
+research fetch <topic> --paper <id> --not-retrieved
+```
+It goes in the "not retrieved" box and nobody judges it at pass 2. A record already judged at full text is refused and nothing changes: the reply says how to take those answers back if the text was not in fact read. To undo the mark: `research fetch <topic> --paper <id>`, or attach the PDF with `--file`. Only the user decides this.
 
 ## 6. Screening, pass 2: full text
-As pass 1, with `--pass 2`: `research suggest <topic> --pass 2`, your suggestions from `research/<topic>/papers/<id>.txt` (`systematic suggest <topic> --pass 2 ...`), then `sheet`, `collect` and `agree`. Only `include` or `exclude`; every exclusion needs a `reason`, and these reasons are published, so ask reviewers to use the same short wording for the same ground. In `trial` they give reports of one study the same name (registration number or trial name). Tell them to read the whole paper at the link or in `papers/`, not the abstract column.
+Fetch and mark first: `status` asks reviewers only about records that have been fetched, and a sheet written earlier may lack later ones (`--new` adds them). As pass 1, with `--pass 2`: `research suggest <topic> --pass 2`, your suggestions from `research/<topic>/papers/<id>.txt` (`systematic suggest <topic> --pass 2 ...`), then `sheet`, `collect` and `agree`. Only `include` or `exclude`; every exclusion needs a `reason`, and these reasons are published, so ask reviewers to use the same short wording for the same ground. In `trial` they give reports of one study the same name (registration number or trial name). Tell them to read the whole paper at the link or in `papers/`, not the abstract column.
 
 ## 7. Extraction
 ```
@@ -126,7 +135,7 @@ Gemini drafts; a study of the wrong design for the tool is skipped and named. Th
 ```
 systematic confirm <topic> --file <filled.csv> --reviewer <initials>
 ```
-If reviewers differ, they discuss, and one or both change their sheet and confirm again.
+If reviewers differ, they discuss, and one or both change their sheet and confirm again. Two assessors are the standard: `status` waits for the second. Only if the user says one assessor is all there will be, go on; the report counts the judgements that rest on one person, for bias and for certainty.
 - New papers or a changed extraction reopen a judgement: run `bias` again.
 - `--redo <trial>` drafts one trial anew; it is refused while people's answers are on it.
 - `systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]` removes one person's judgements.
@@ -151,7 +160,13 @@ Tell the user:
 - `checklist.md`: items marked "to be written by the authors" are theirs. You may draft prose with them, from the recorded files only.
 - `ai-use.md`: belongs in the methods section.
 
-A `summary.md` is optional; if you write one, follow SKILL.md steps 8 and 9 (`research tables`, `research finish`, `research audit`), and call it a systematic review only if `report` does. PRISMA 2020: https://www.prisma-statement.org.
+PRISMA 2020: https://www.prisma-statement.org.
+
+## 11. Summary (optional)
+After `report`. Run `research tables <topic>`, write `research/<topic>/summary.md` with the headings, the citation rules and the check of SKILL.md steps 8 and 9 (`finish`, `audit`, `finish`), **except its title and Limits, which are for the quick review**:
+- Title: `# Systematic review: <topic>` only when `report` says `called: "Systematic review"`, else `# Evidence review: <topic>`. `finish` refuses the first otherwise and names what is missing.
+- Limits: who screened, assessed and graded, copied in substance from `ai-use.md` (how many reviewers, what rests on one person, what AI suggested or drafted). Never write that screening was by AI readers: people decided. Add the databases searched, a late protocol and cut-off searches if the report names them, records not retrieved, papers read as abstract only, extracted values no person checked, and that no meta-analysis was done.
+- End with "Draft: verify before clinical use."
 
 ## When a search is run again, or new records arrive
 Earlier decisions are kept. Import, `dedupe`, then `status`: the new records are undecided. Suggest for them, give each reviewer `sheet ... --new`, `collect`, `agree`, `fetch`, pass 2, `extract`; then judgements that these papers change are open again. Run `report` again.

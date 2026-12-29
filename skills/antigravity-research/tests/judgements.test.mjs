@@ -144,6 +144,7 @@ function sandbox(t) {
     replies({});
     const r = await script('research')('start', 'a', '--anywhere', '--systematic', '--question', file('q.json', JSON.stringify(question)));
     assert.equal(r.code, 0, r.err);
+    assert.equal((await systematic('protocol', 'a', '--file', file('p.md', 'the protocol'))).code, 0);
     for (const id of ids) include(id);
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
@@ -633,4 +634,45 @@ test('a draft or a mistyped outcome is removed on request, and one trial redraft
   assert.deepEqual(ok(await drop('--yes')).removed, [`rob2 ${A}`, `rob2 ${B}`]);
   assert.deepEqual(s.open(), ['risk of bias: not assessed for any outcome (systematic bias)']);
   assert.ok(made.sheet);
+});
+
+test('one assessor: status waits for a second, and the report says how much rests on one person', async (t) => {
+  const s = sandbox(t);
+  await s.start(undefined, []);
+  const two = { AB: { verdict: 'include', reason: '' }, CD: { verdict: 'include', reason: '' } };
+  const agreed = { verdict: 'include', reason: '', by: 'AB + CD' };
+  s.include(A, { sources: [{ name: 'PubMed', id: '1' }], human: { 1: two, 2: two }, agreed: { 1: agreed, 2: agreed } });
+  s.replies({ bias: { [A]: drafted(A) }, grade: { factors: ['risk_of_bias', 'inconsistency', 'indirectness', 'imprecision', 'publication_bias'].map((factor) => ({ factor, levels: 0, reason: 'none seen', refs: [] })) } });
+  const status = async () => ok(await s.systematic('status', 'a'));
+  const waits = (now, name) => now.steps.find((x) => x.step === name).waiting;
+  const second = (now, name) => {
+    assert.ok(waits(now, name).some((w) => !w.optional && w.who === 'a second assessor'), JSON.stringify(waits(now, name)));
+    assert.ok(waits(now, name).some((w) => w.optional && w.who === 'the user' && /only if one assessor is all there will be/.test(w.what)));
+  };
+  assert.match(waits(await status(), 'risk of bias')[0].run, /--tool rob2\|robins-i/);
+  ok(await s.confirm('AB', s.filled(ok(await s.bias('rob2', '--reviewer', 'AB')).sheet, { '*': 'accept' })));
+  second(await status(), 'risk of bias');
+  ok(await s.confirm('AB', s.filled(ok(await s.grade('--reviewer', 'AB')).sheet, { '*': 'accept' })));
+  let now = await status();
+  second(now, 'certainty');
+  ok(await s.systematic('report', 'a'));
+  const read = (name) => readFileSync(join(s.root, 'research', 'a', name), 'utf8').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  for (const name of ['prisma.svg', 'checklist.md', 'ai-use.md']) {
+    assert.match(read(name), /Risk of bias: 1 of 1 judgement rests on one person only \(AB\)/, name);
+    assert.match(read(name), /Certainty: 1 of 1 judgement rests on one person only \(AB\)/, name);
+  }
+  // The report written: the choice is made, nothing is held up.
+  now = await status();
+  assert.ok(waits(now, 'certainty').every((w) => w.optional));
+});
+
+test('status: a ROBINS-I command names the confounders it needs', async (t) => {
+  const s = sandbox(t);
+  await s.start(undefined, []);
+  s.include(A);
+  s.change((r) => { r.judgements = { design: { 'med101': { kind: 'not randomised', paper: A, quote: 'x', basis: {} } } }; });
+  const run = async () => ok(await s.systematic('status', 'a')).steps.find((x) => x.step === 'risk of bias').waiting[0].run;
+  assert.match(await run(), /--tool robins-i --outcome "Overall survival" --confounders "<a>; <b>"/);
+  s.change((r) => { r.question.confounders = ['age']; });
+  assert.doesNotMatch(await run(), /--confounders/);
 });

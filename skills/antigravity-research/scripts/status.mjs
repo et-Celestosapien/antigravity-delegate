@@ -1,7 +1,7 @@
 // Where a systematic review stands. Reads only: no model, no network, nothing written.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { bodies, biasState, gradeJudged, outcomesOf, toolFor, trialsOf } from './judgements.mjs';
+import { bodies, biasState, confounders, gradeJudged, outcomesOf, toolFor, trialsOf } from './judgements.mjs';
 import { buildReport, databaseKey, kindOf, waiting, wantedAt } from './prisma.mjs';
 import { gather, load, stillOpen } from './research.mjs';
 import { GEMINI, agree, atPass } from './sheets.mjs';
@@ -29,12 +29,15 @@ function screeningStep(review, pass) {
   const t = review.topic;
   const records = atPass(review, pass);
   if (!records.length) return { done: 'no records yet', waiting: [] };
-  const wanted = wantedAt(review, pass);
+  // At full text only what was fetched (or already judged) is asked for; the rest waits under "full texts".
+  const wanted = wantedAt(review, pass).filter((r) => pass === 1 || r.text || r.human?.[2]);
+  if (!wanted.length) return { done: 'nothing to judge yet', waiting: [] };
   const reviewers = [...new Set(records.flatMap((r) => Object.keys(r.human?.[pass] ?? {})))].sort();
   const sheet = (who, onlyNew) => `systematic sheet ${t} --pass ${pass} --reviewer ${who}${onlyNew ? ' --new' : ''}, then systematic collect ${t} --pass ${pass} --reviewer ${who} --file <the filled sheet>`;
   const todo = [];
-  let done = `${records.length} records`;
-  let open = wanted;
+  let done = `${wanted.length} records`;
+  const stored = (from, r) => from.records[r.id].agreed?.[pass]?.verdict;
+  const open = wanted.filter((r) => !stored(review, r));
   if (!reviewers.length) todo.push({ who: 'two reviewers', what: `each judges ${wanted.length} record(s), without seeing the other's answers`, run: sheet('<initials>') });
   else {
     for (const who of reviewers) {
@@ -49,11 +52,14 @@ function screeningStep(review, pass) {
     for (const [list, what] of [[reply.disagreements, 'disagreement(s)'], [reply.differentTrialNames, 'record(s) with two trial names']]) {
       if (list?.count) todo.push({ who: 'the reviewers', what: `${list.count} ${what} to settle together: ${some(list.ids)}`, run: `${run} writes the sheet; once it is filled in: ${run} --file <that sheet>` });
     }
-    const stored = (from, r) => from.records[r.id].agreed?.[pass]?.verdict;
-    if (wanted.some((r) => stored(copy, r) !== stored(review, r))) todo.push({ who: 'Claude', what: 'equal answers not yet settled', run });
-    open = wanted.filter((r) => !stored(review, r));
     done += `; ${wanted.length - open.length} agreed`;
-    if (reviewers.length === 1) todo.push({ who: 'a second reviewer', optional: true, what: `two independent reviewers are the standard; with ${reviewers[0]} alone the report says so`, run: sheet('<initials>') });
+    if (reviewers.length > 1) {
+      if (wanted.some((r) => stored(copy, r) !== stored(review, r))) todo.push({ who: 'Claude', what: 'equal answers not yet settled', run });
+    } else {
+      // Waited for until the user has chosen to settle on one person's answers.
+      todo.push({ who: 'a second reviewer', optional: !open.length, what: `two independent reviewers are the standard; with ${reviewers[0]} alone the report says so`, run: sheet('<initials>') });
+      if (open.length) todo.push({ who: 'the user', optional: true, what: `only if one reviewer is all there will be: settle on ${reviewers[0]}'s answers alone`, run });
+    }
   }
   // Suggestions are an aid and never required.
   if (open.length) {
@@ -67,18 +73,20 @@ function screeningStep(review, pass) {
 function textStep(review) {
   const t = review.topic;
   const going = atPass(review, 2).filter((r) => !r.retracted && r.status !== 'excluded');
+  const marked = live(review).filter((r) => r.notRetrieved).length;
   const of = (test) => going.filter(test).map((r) => r.id);
   const unfetched = of((r) => !r.text);
   const none = of((r) => r.text === 'none');
   const abstract = of((r) => r.text === 'abstract');
   const agreed = live(review).every((r) => r.agreed?.[1]?.verdict);
   const supply = `research fetch ${t} --paper <id> --file <paper.pdf>`;
+  const cannot = `${supply}, or if it cannot be got: research fetch ${t} --paper <id> --not-retrieved`;
   return {
-    done: `${going.length - unfetched.length} of ${going.length} fetched${none.length ? `; ${none.length} with no text at all` : ''}`,
+    done: `${going.length - unfetched.length} of ${going.length} fetched${none.length ? `; ${none.length} with no text at all` : ''}${marked ? `; ${marked} marked not retrieved` : ''}`,
     waiting: [
-      ...(unfetched.length && agreed ? [{ who: 'Claude', what: `${unfetched.length} record(s) to fetch`, run: `research fetch ${t}` }] : []),
+      ...(unfetched.length ? [{ who: 'Claude', optional: !agreed, what: `${unfetched.length} record(s) to fetch${agreed ? '' : ', once pass 1 is agreed'}`, run: `research fetch ${t}` }] : []),
       ...(none.length ? [{ who: 'the user', optional: true, what: `no text: supply the PDF, or the report counts them as not retrieved: ${some(none)}`, run: supply }] : []),
-      ...(abstract.length ? [{ who: 'the user', optional: true, what: `abstract only: the PDF would be better: ${some(abstract)}`, run: supply }] : []),
+      ...(abstract.length ? [{ who: 'the user', optional: true, what: `abstract only, assessed on the abstract unless a PDF comes or it is marked: ${some(abstract)}`, run: cannot }] : []),
     ],
   };
 }
@@ -99,6 +107,9 @@ function judgementStep(review, kind) {
   if (!outcomes.length) return { done: 'no outcome is named', waiting: kind === 'bias' ? [{ who: 'the user', what: 'name the outcomes to assess', run: `systematic bias ${t} --tool rob2|robins-i --outcome "<outcome>" --reviewer <initials>` }] : [] };
   const todo = [];
   let confirmed = 0;
+  const single = [];
+  // One assessor is waited on until the user has gone on to the next step with it.
+  const movedOn = existsSync(join('research', t, 'prisma.svg')) || (kind === 'bias' && Object.keys(review.judgements?.grade ?? {}).length > 0);
   const wait = (label, why, command) => {
     const drafting = /^(not drafted|open again)/.test(why);
     todo.push({
@@ -109,20 +120,26 @@ function judgementStep(review, kind) {
   for (const outcome of outcomes) {
     if (kind === 'bias') {
       for (const trial of biasState(review, outcome)) {
-        if (!trial.why) { confirmed++; continue; }
+        if (!trial.why) { confirmed++; if (trial.by.length === 1) single.push(`"${outcome}", ${trial.label} (${trial.by[0]})`); continue; }
         const design = review.judgements?.design?.[trial.key]?.kind;
         const tool = trial.entry?.tool ?? (design && toolFor(design)) ?? 'rob2|robins-i';
-        wait(`"${outcome}", ${trial.label}`, trial.why, `systematic bias ${t} --tool ${tool} --outcome "${outcome}"`);
+        const needs = tool === 'robins-i' && !confounders(review).length ? ' --confounders "<a>; <b>"' : '';
+        wait(`"${outcome}", ${trial.label}`, trial.why, `systematic bias ${t} --tool ${tool} --outcome "${outcome}"${needs}`);
       }
     } else {
       const found = bodies(review, outcome);
       if (found.waiting.length) continue;
       for (const body of found.bodies.filter((b) => b.trials.length)) {
-        const { why } = gradeJudged(review, outcome, body);
+        const { why, by } = gradeJudged(review, outcome, body);
         if (why) wait(`"${outcome}", ${body.design}`, why, `systematic grade ${t} --outcome "${outcome}"`);
-        else confirmed++;
+        else { confirmed++; if (by.length === 1) single.push(`"${outcome}", ${body.design} (${by[0]})`); }
       }
     }
+  }
+  if (single.length) {
+    const again = kind === 'bias' ? `systematic bias ${t} --tool rob2|robins-i` : `systematic grade ${t}`;
+    todo.push({ who: 'a second assessor', optional: movedOn, what: `${single.length} judgement(s) rest on one person: ${some(single)}`, run: `${again} --outcome "<outcome>" --reviewer <initials>, then systematic confirm` });
+    if (!movedOn) todo.push({ who: 'the user', optional: true, what: 'only if one assessor is all there will be: go on; the report says how many judgements rest on one person', run: kind === 'bias' ? `systematic grade ${t} --outcome "<outcome>"` : `systematic report ${t}` });
   }
   return { done: `${confirmed} confirmed${kind === 'grade' && !confirmed && !todo.length ? ' (waits for the risk of bias)' : ''}`, waiting: todo };
 }

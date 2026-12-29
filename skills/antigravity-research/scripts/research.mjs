@@ -12,6 +12,7 @@ import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
 import { findDuplicates, goesOn, keepOwn, repool } from './duplicates.mjs';
 import { confirm, fullText, linked, search } from './europepmc.mjs';
 import { openJudgements } from './judgements.mjs';
+import { notSystematic } from './prisma.mjs';
 import { buildTables, checkSummary, claims, included, live, uncited } from './tables.mjs';
 import { paperText, quoteFault } from './text.mjs';
 import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
@@ -26,6 +27,7 @@ research screen <topic> --decisions <file.json> [--rest]   quick reviews only: [
                                                      --rest also excludes every undecided record Gemini suggests out
 research fetch <topic>                               once every record has a decision (systematic: is agreed at pass 1)
 research fetch <topic> --paper <id> --file <path.pdf|path.txt>
+research fetch <topic> --paper <id> --not-retrieved  systematic: a person says the full text cannot be got; without either option: undo that
 research websearch <topic>
 research extract <topic>
 research verify <topic>
@@ -394,7 +396,25 @@ async function fetchPapers(topic, o) {
   const file = (r) => join(dir, `${r.id}.txt`);
   mkdirSync(dir, { recursive: true });
 
-  if (o.paper !== undefined || o.file !== undefined) {
+  const marking = o['not-retrieved'];
+  const marked = !marking && o.file === undefined && o.paper !== undefined && known(review, o.paper).notRetrieved;
+  if (marking) {
+    if (!sys) fail('--not-retrieved is for a systematic review');
+    if (!o.paper || o.file !== undefined) fail('--not-retrieved goes with --paper and without --file');
+    const record = known(review, o.paper);
+    if (record.duplicateOf) fail(`${record.id} is a duplicate of ${record.duplicateOf}`);
+    if (!wanted(record)) fail(`${record.id} is not going on to full text: see systematic agree`);
+    return update(topic, (now) => {
+      const paper = now.records[record.id];
+      const who = [...new Set([...Object.keys(paper.human?.[2] ?? {}), ...(paper.agreed?.[2]?.by?.split(' + ') ?? [])])].sort();
+      if (who.length) fail(`${paper.id}: ${who.join(' and ')} judged its full text, so it is not marked over their verdicts and nothing changed. If they did not read it: systematic withdraw ${topic} --pass 2 --reviewer <initials> --yes for each, then collect their sheets again with this row empty`);
+      Object.assign(paper, { text: 'none', imageTables: 0, notRetrieved: true });
+      rmSync(formFile(topic, paper.id), { force: true });
+      return { notRetrieved: paper.id, title: paper.title, undo: `research fetch ${topic} --paper ${paper.id}` };
+    });
+  }
+  if (marked) update(topic, (now) => { delete now.records[o.paper].notRetrieved; });
+  else if (o.paper !== undefined || o.file !== undefined) {
     if (!o.paper || !o.file) fail('--paper and --file go together');
     const record = known(review, o.paper);
     if (record.duplicateOf) fail(`${record.id} is a duplicate of ${record.duplicateOf}`);
@@ -408,6 +428,7 @@ async function fetchPapers(topic, o) {
       if (!existsSync(file(record)) || readFileSync(file(record), 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
       writeFileSync(file(record), text);
       Object.assign(now.records[record.id], { text: 'pdf', imageTables: 0 });
+      delete now.records[record.id].notRetrieved;
     });
     // A note, not a refusal: a PDF text layer can be poor.
     const plain = (s) => words(s.normalize('NFKD').replace(/\p{M}/gu, '')).filter((w) => w.length >= 4);
@@ -422,8 +443,9 @@ async function fetchPapers(topic, o) {
     done[r.text].push(r.text === 'abstract' || r.text === 'none' ? { id: r.id, link } : r.id);
     if (r.imageTables) done.missingTables.push({ id: r.id, link, imageTables: r.imageTables });
   };
-  for (const r of live(review).filter(wanted)) {
+  for (const r of live(load(topic)).filter(wanted)) {
     const link = linkOf(r);
+    if (r.notRetrieved) { report(r, link); continue; }
     if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { report(r, link); continue; }
     if (r.text === 'pdf') { done.failed.push({ id: r.id, error: 'supplied file is missing, give it again' }); continue; }
     let full = null;
@@ -751,7 +773,7 @@ function finish(topic) {
     if (!existsSync(file)) problems = [`summary.md is missing from ${folder(topic)}`];
     else {
       const summaryText = readFileSync(file, 'utf8');
-      problems = [...unwritten, ...checkSummary(summaryText, review, papers)];
+      problems = [...unwritten, ...checkSummary(summaryText, review, papers, review.systematic ? notSystematic(review) : undefined)];
       also = notes(topic, review, citing(topic), summaryText);
     }
   } catch (error) { problems = [`finish could not check, run it again: ${oneLine(error)}`]; }
@@ -772,7 +794,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   try {
     const { positionals: [command, topic], values } = parseArgs({
       allowPositionals: true,
-      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, pass: one, anywhere: { type: 'boolean' }, systematic: { type: 'boolean' } },
+      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, pass: one, anywhere: { type: 'boolean' }, 'not-retrieved': { type: 'boolean' }, systematic: { type: 'boolean' } },
     });
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
