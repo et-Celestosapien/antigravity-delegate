@@ -1,6 +1,6 @@
 // PRISMA 2020: the counts, the flow diagram and the report files, all from what is recorded. Nothing is typed in or computed from a result.
 import { readFileSync } from 'node:fs';
-import { findDuplicates, goesOn } from './duplicates.mjs';
+import { findDuplicates, goesOn, trialKey } from './duplicates.mjs';
 import { bodies, draftId, openJudgements, trialsOf } from './judgements.mjs';
 import { agree, atPass } from './sheets.mjs';
 import { live, toCsv, verified } from './tables.mjs';
@@ -39,6 +39,14 @@ function settled(review) {
     const stale = wanted.filter((r) => r.agreed?.[pass]?.verdict !== copy.records[r.id].agreed[pass].verdict).map((r) => r.id);
     if (stale.length) fail(`the agreement of pass ${pass} is not up to date, run systematic agree ${t} --pass ${pass}: ${some(stale)}`);
     if (pass === 2) {
+      // Reasons at full text are published, so they too are those of today.
+      const excluded = wanted.filter((r) => r.agreed[2].verdict === 'exclude');
+      const reworded = excluded.filter((r) => r.agreed[2].reason !== copy.records[r.id].agreed[2].reason).map((r) => r.id);
+      if (reworded.length) fail(`the agreement of pass 2 is not up to date, a reason changed: run systematic agree ${t} --pass 2: ${some(reworded)}`);
+      // agree keeps an agreement of two while a further reviewer has judged only some records.
+      const typed = (r) => [...new Set(r.agreed[2].by.split(' + ').map((w) => r.human?.[2]?.[w]?.reason).filter(Boolean))].join('; ');
+      const held = excluded.filter((r) => !r.agreed[2].settled && typed(r) !== r.agreed[2].reason).map((r) => r.id);
+      if (held.length) fail(`a reason changed since it was agreed, and agree keeps the old one until every reviewer has judged it (systematic sheet ${t} --pass 2 --reviewer <initials> --new, collect, then agree): ${some(held)}`);
       const split = (reply.differentTrialNames?.ids ?? []).filter((id) => review.records[id].status === 'included');
       if (split.length) fail(`the reviewers name different trials, settle them (systematic agree ${t} --pass 2, then --file): ${some(split)}`);
       const unfetched = wanted.filter((r) => !r.text && r.agreed[2].verdict === 'include').map((r) => r.id);
@@ -49,15 +57,21 @@ function settled(review) {
 
 // ---- the counts
 
-const REGISTER = /clinicaltrials\.gov|\bregist|isrctn|ictrp|euctr|\bctri\b/i;
-const OTHER = /^(web ?search(ing)?|websites?|citation search(ing|es)?|reference lists?|hand[- ]?search(ing)?)$/i;
-const kindOf = (name) => (OTHER.test(name.trim()) ? 'other' : REGISTER.test(name) ? 'register' : 'database');
+// Trial registers and nothing else: a "Register of Controlled Trials" such as CENTRAL is a bibliographic database.
+const REGISTER = /clinicaltrials\.gov|\bct\.gov\b|trials? ?regist|regist\w* of (\w+ )*trials|ictrp|isrctn|\beu[- ]?ctr\b|euctr|eudract|\bctri\b|anzctr|chictr|\bdrks\b|\birct\b|\bjrct\b|\bumin\b/i;
+const OTHER = /web[- ]?search|^websites?$|\binternet\b|google|(citation|reference)s?([- ]?lists?)?[- ]?(search|chas|check|track|screen)|^reference lists?$|snowball|(hand|manual)[- ]?search|gr[ae]y lit|contact/i;
+export const kindOf = (name) => (/cochrane|\bcentral\b/i.test(name) ? 'database' : OTHER.test(name) ? 'other' : REGISTER.test(name) ? 'register' : 'database');
+// One database under its several names and platforms; Europe PMC and PubMed hold MEDLINE.
+function databaseKey(name) {
+  const bare = name.toLowerCase().replace(/\(.*?\)|\[.*?\]|\bvia\b.*|\b(ovid|ebsco(host)?|elsevier|wiley|proquest)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return /europe ?pmc|pubmed|medline/.test(bare) ? 'medline' : bare || name.toLowerCase();
+}
 
 // Where one record ends up: exactly one box.
 function box(r) {
   if (!goesOn(r)) return ['excludedPass1'];
-  if (r.retracted) return ['excludedPass2', 'retracted'];
   if (r.text === 'none') return ['notRetrieved'];
+  if (r.retracted) return ['excludedPass2', 'retracted'];
   const second = r.agreed[2];
   return second.verdict === 'exclude' ? ['excludedPass2', second.reason || 'no reason given'] : ['included'];
 }
@@ -66,7 +80,7 @@ const column = () => ({ identified: {}, duplicates: 0, unconfirmed: 0, screened:
 const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
 const plain = (s) => String(s).replace(/\s+/g, ' ').replace(/[.;\s]+$/, '').trim();
 
-// Identified: each (source, that source's own id) once, so a search run again adds nothing. A record with a database or
+// Identified: each (source, that source's own id) of a kept record once, so a search run again adds nothing. A record with a database or
 // register among its sources is counted on that side; the others, and every web or citation hit, under other methods.
 export function counts(review) {
   settled(review);
@@ -81,7 +95,8 @@ export function counts(review) {
     const own = (r.own ?? r).sources;
     if (!own?.length) fail(`no source recorded for ${r.id}: search or import it again`);
     for (const { name: source, id } of own) {
-      const key = `${source.toLowerCase()}\n${id}`;
+      // Two records that are not one paper may carry one accession number.
+      const key = `${source.toLowerCase()}\n${id}\n${r.duplicateOf ?? r.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const col = kindOf(source) === 'other' ? 'other' : 'main';
@@ -90,9 +105,19 @@ export function counts(review) {
     }
   }
   // A web search hit that no database confirmed never became a record: identified and removed before screening.
+  // The list only grows, so a hit that is a record by now, or is listed twice, is taken once.
+  const keys = (x) => [x.doi && `doi ${x.doi.toLowerCase()}`, x.pmid && `pmid ${x.pmid}`, trialKey(x.title) && `title ${trialKey(x.title)}`].filter(Boolean);
+  const holders = new Map(Object.values(review.records).flatMap((r) => keys(r).map((k) => [k, review.records[r.duplicateOf ?? r.id]])));
+  const hit = new Set();
   for (const u of review.unmatched ?? []) {
+    const mine = keys(u);
+    const held = mine.map((k) => holders.get(k)).find(Boolean);
+    const twice = mine.some((k) => hit.has(k)) || (held && hit.has(held.id));
+    for (const k of [...mine, ...(held ? [held.id] : [])]) hit.add(k);
+    // A record a web or citation search itself holds is counted there already.
+    if (twice || held?.sources.some((x) => kindOf(x.name) === 'other')) continue;
     const source = name('web search');
-    for (const col of [out.other, out]) { bump(col, 'identified', source); col.unconfirmed++; }
+    for (const col of [out.other, out]) { bump(col, 'identified', source); if (!held) col.unconfirmed++; }
   }
   const reasons = new Map();
   const included = [];
@@ -127,11 +152,14 @@ export function counts(review) {
 // ---- what the review may be called
 
 function standingOf(review) {
-  const databases = new Set(review.searches.map((s) => s.source).filter((s) => s && kindOf(s) === 'database').map((s) => s.toLowerCase()));
+  const databases = new Set(review.searches.map((s) => s.source).filter((s) => s && kindOf(s) === 'database').map(databaseKey));
   const missing = [!review.protocol && 'no protocol is recorded', databases.size < 2 && `${plural(databases.size, 'database')} ${databases.size === 1 ? 'was' : 'were'} searched, not at least two`].filter(Boolean);
-  const people = [...new Set(Object.values(review.records).flatMap((r) => [1, 2].flatMap((p) => Object.keys(r.human?.[p] ?? {}))))].sort();
-  const oneReviewer = people.length === 1 ? `Only one person (${people[0]}) screened the records.` : '';
-  return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, people, oneReviewer };
+  const single = [1, 2].flatMap((pass) => {
+    const judged = atPass(review, pass).map((r) => Object.keys(r.human?.[pass] ?? {})).filter((who) => who.length);
+    const alone = judged.filter((who) => who.length === 1);
+    return alone.length ? [`Pass ${pass} (${pass === 1 ? 'title and abstract' : 'full text'}): ${alone.length} of ${plural(judged.length, 'record')} ${alone.length === 1 ? 'was' : 'were'} judged by one person only (${[...new Set(alone.flat())].sort().join(', ')}).`] : [];
+  }).join(' ');
+  return { name: missing.length ? 'Evidence review' : 'Systematic review', missing, single };
 }
 const notCalled = (standing) => (standing.missing.length ? `This is called an evidence review because ${standing.missing.join(' and ')}.` : '');
 
@@ -244,7 +272,7 @@ const md = (s) => String(s ?? '').replace(/\s+/g, ' ').replace(/[\\`*_[\]<>|#]/g
 function searchesMd(review, standing) {
   const blocks = review.searches.map((s, i) => {
     const fence = '~'.repeat(Math.max(3, ...(s.query.match(/~+/g) ?? []).map((f) => f.length + 1)));
-    const facts = [`Date: ${s.date}`, `Hits: ${s.hits}`, `Taken: ${s.taken}`, s.cut && '**Cut off: not all hits were taken**', s.skipped && `Parts of the export not read: ${s.skipped}`,
+    const facts = [s.source && `Counted as: ${{ database: 'database', register: 'register', other: 'other methods' }[kindOf(s.source)]}`, `Date: ${s.date}`, `Hits: ${s.hits}`, `Taken: ${s.taken}`, s.cut && '**Cut off: not all hits were taken**', s.skipped && `Parts of the export not read: ${s.skipped}`,
       s.merged?.length && `Already held when added: ${s.merged.length}`, s.file && `Imported file, SHA-256 ${s.file}`].filter(Boolean);
     return [`## ${i + 1}. ${md(s.source ?? 'source not recorded')}`, '', ...facts.map((f) => `- ${f}`), ...(s.warnings ?? []).map((w) => `- Warning from the database: ${md(w)}`), '', `${fence}text`, s.query, fence].join('\n');
   });
@@ -252,20 +280,20 @@ function searchesMd(review, standing) {
 }
 
 // Where each checklist item is answered. Only what a file here really shows; everything else is the authors' to write.
-function answered(assessed) {
+function answered(assessed, extracted) {
   return {
-    6: 'searches.md', 7: 'searches.md', 8: 'ai-use.md (add whether the reviewers worked independently)', 9: 'ai-use.md (add contact with investigators and independence)',
+    6: 'searches.md', 7: 'searches.md', 8: 'ai-use.md (add whether the reviewers worked independently)', ...(extracted ? { 9: 'ai-use.md (add contact with investigators and independence)' } : {}),
     ...(assessed ? { 11: 'ai-use.md (add the independence of the assessors)' } : {}),
     '16a': 'prisma.svg, prisma.csv', '16b': 'checklist.md, list below',
   };
 }
-function checklistMd(review, standing, assessed) {
+function checklistMd(review, standing, assessed, extracted) {
   const items = readFileSync(new URL('../references/prisma-checklist.md', import.meta.url), 'utf8').split(/\r?\n/).filter((l) => /^\| \d/.test(l)).map((l) => l.split('|').map((c) => c.trim()).slice(1, 4));
-  const where = answered(assessed);
-  const note = (item) => (item === '1' && standing.missing.length ? ` (not met: ${standing.missing.join(' and ')})` : item === '8' && standing.oneReviewer ? ` (${standing.oneReviewer})` : '');
+  const where = answered(assessed, extracted);
+  const note = (item) => (item === '1' && standing.missing.length ? ` (not met: ${standing.missing.join(' and ')})` : item === '8' && standing.single ? ` (${standing.single})` : '');
   const excluded = live(review).filter((r) => goesOn(r) && box(r)[0] !== 'included');
   return ['# PRISMA 2020 checklist', '', 'Items: Page MJ et al. BMJ 2021;372:n71, CC BY 4.0, wording shortened (https://doi.org/10.1136/bmj.n71).', '',
-    ...[notCalled(standing), standing.oneReviewer, cutNote(review), assessed ? '' : 'Risk of bias and certainty were not assessed.'].filter(Boolean).flatMap((s) => [s, '']),
+    ...[notCalled(standing), standing.single, cutNote(review), assessed ? '' : 'Risk of bias and certainty were not assessed.'].filter(Boolean).flatMap((s) => [s, '']),
     '"Answered by" names the file that holds the material; the authors still check it and put it in the report. Edit a copy of this file: the next report run replaces it.', '',
     '| Item | Section | What to report | Answered by |', '|---|---|---|---|',
     ...items.map(([item, section, what]) => `| ${item} | ${section} | ${what} | ${where[item] ?? 'to be written by the authors'}${note(item)} |`), '',
@@ -273,37 +301,58 @@ function checklistMd(review, standing, assessed) {
     ...(excluded.length ? excluded.map((r) => { const [where, why] = box(r); return `- ${md(r.id)}: ${md(r.title)} (${md(r.year) || 'no year'}): ${where === 'notRetrieved' ? 'not retrieved' : md(why)}`; }) : ['None.']), ''].join('\n');
 }
 
-// ---- data for RevMan or R: verified values only, and only where the finding itself says which number is which
+// ---- data for RevMan or R
+// An empty cell means "not filled in", never "not reported". events, total, mean and sd are always empty: which number
+// belongs to which arm cannot be read safely from a sentence, so a person fills them in from the finding and quote beside them.
+// effect and interval: only when the row's own finding holds exactly one labelled effect with its own interval, and nothing
+// raises a doubt (a second effect or interval, a subgroup, another time point, an abbreviation with another meaning).
 
 const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const NUMBER = String.raw`(-?\d+(?:\.\d+)?)(?![\d]|[.,]\d)`;
-const MEASURE = String.raw`(?<![\p{L}\p{N}])(HR|RR|OR|RD|MD|SMD|[Hh]azard [Rr]atio|[Rr]isk [Rr]atio|[Oo]dds [Rr]atio|[Rr]isk [Dd]ifference|[Mm]ean [Dd]ifference)(?![\p{L}\p{N}])[\s,:=]*`;
-const EFFECT = new RegExp(`${MEASURE}${NUMBER}(?:[\\s,;(\\[]*(\\d\\d(?:\\.\\d)?)\\s?% ?(?:CI|confidence interval)[\\s,:=\\[(]*${NUMBER}\\s*(?:-|–|—|to|,)\\s*${NUMBER})?`, 'gu');
-// "surgery 12/100", "control: mean 3.1 (SD 0.4)": the number directly after the arm's own name.
-const after = (name, value) => new RegExp(`(?:^|[;,:(]|\\bvs\\.?|\\bversus)\\s*${escaped(name)}(?:\\s+(?:arm|group))?\\s*[:=]?\\s*${value}`, 'iu');
-const EVENTS = String.raw`(\d+)\s*\/\s*(\d+)(?![\d/]|[.,]\d)`;
-const MEAN = String.raw`(?:mean\s+)?${NUMBER}\s*\(\s*SD\s*[:=]?\s*${NUMBER}\s*\)`;
+const WORDS = '[Hh]azard [Rr]atio|[Rr]isk [Rr]atio|[Rr]elative [Rr]isk|[Oo]dds [Rr]atio|[Rr]isk [Dd]ifference|[Ss]tandardi[sz]ed [Mm]ean [Dd]ifference|[Mm]ean [Dd]ifference';
+const LABEL = String.raw`(?<![\p{L}\p{N}])(a?(?:HR|RR|OR)|RD|MD|SMD|${WORDS})s?(?![\p{L}\p{N}])`;
+const EFFECT = new RegExp(`${LABEL}[\\s,:=]*${NUMBER}[\\s,;(\\[]*(\\d\\d(?:\\.\\d)?)\\s?% ?(?:CI|confidence interval)[\\s,:=\\[(]*${NUMBER}\\s*(?:-|–|—|to|,)\\s*${NUMBER}`, 'u');
+const LABELS = new RegExp(LABEL, 'gu');
+const INTERVALS = /(?<![\p{L}])CIs?(?![\p{L}])|confidence interval/giu;
+const SUBGROUP = /(?:^|[.;]\s*)(?:in|for|among)\s|\b(?:sub-?groups?|subsets?|among|amongst|per[- ]protocol|strat(?:um|a)|in (?:the )?(?:patients|participants|those|women|men|children|diabetics))\b/i;
+const TIMES = /\b(?:at|after|by)\s+(\d+|one|two|three|four|five|ten)\s*-?\s*(?:year|yr|month|week|day)|(\d+)\s*-\s*(?:year|month|week|day)\b|\b(?:year|month|week|day)\s+(\d+)/gi;
+const OTHER_MEANING = { HR: /heart rate|\bbpm\b|\bbeats\b|\b(?:mean|median|resting|maximum|peak)\s+HR\b/i, RR: /respirat|breaths|blood pressure|mm ?Hg|R-R/i, MD: /median|doctor/i };
+
+function effectOf(row) {
+  const all = `${row.finding.value} ${row.finding.quote} ${row.outcome}`;
+  // A middle dot between digits is a decimal point; an abbreviation in brackets after its own words is no second label.
+  const value = row.finding.value.replace(/(?<=\d)[·‧∙⋅](?=\d)/g, '.').replace(/\u2212/g, '-')
+    .replace(/(ratio|difference|risk|interval)\s*[[(]\s*(?:a?(?:HR|RR|OR)|RD|MD|SMD|CI)\s*[\])]/gi, '$1');
+  const found = value.match(EFFECT);
+  if (!found || value.match(LABELS).length !== 1 || value.match(INTERVALS).length !== 1 || SUBGROUP.test(value)) return [];
+  if ([...value.matchAll(TIMES)].some((m) => !row.timepoint.toLowerCase().includes((m[1] ?? m[2] ?? m[3]).toLowerCase()))) return [];
+  const [, measure, effect, percent, low, high] = found;
+  const short = measure.replace(/^a/, '');
+  if (OTHER_MEANING[short]?.test(all) || (/^(HR|RR|OR)$/.test(short) && !effect.includes('.'))) return [];
+  if (+low > +effect || +effect > +high) return [];
+  return [measure, effect, percent, low, high];
+}
 
 export function dataCsv(papers) {
-  const head = ['study', 'record', 'year', 'text', 'design', 'arm', 'arm_n', 'kind', 'outcome', 'timepoint', 'comparison', 'population', 'events', 'total', 'mean', 'sd', 'effect_measure', 'effect', 'ci_percent', 'ci_low', 'ci_high', 'finding', 'quote'];
-  const rows = [...papers].sort((a, b) => (a.record.id < b.record.id ? -1 : 1)).flatMap(({ record: r, form, text }) => {
+  const head = ['study', 'study_reports', 'record', 'year', 'text', 'design', 'arm', 'arm_n', 'kind', 'outcome', 'timepoint', 'comparison', 'population', 'events', 'total', 'mean', 'sd', 'effect_measure', 'effect', 'ci_percent', 'ci_low', 'ci_high', 'finding', 'quote'];
+  const sorted = [...papers].sort((a, b) => (a.record.id < b.record.id ? -1 : 1));
+  // One study under one name, as in the flow diagram, however its reports type it.
+  const studyKey = (r) => trialKey(r.group) || trialKey(r.id);
+  const studies = new Map();
+  for (const { record: r } of sorted) (studies.get(studyKey(r)) ?? studies.set(studyKey(r), { label: r.group || r.id, reports: 0 }).get(studyKey(r))).reports++;
+  const rows = sorted.flatMap(({ record: r, form, text }) => {
     if (!form) return [];
     const { label } = verified(text);
     const good = (f) => (f.ok && !/^not reported\.?$/i.test(f.value.trim()) ? f.value : '');
     const found = [...form.results.map((x) => ({ kind: 'result', ...x })), ...form.harms.map((h) => ({ kind: 'harm', outcome: h.event, timepoint: '', comparison: '', population: '', finding: h.finding }))];
+    const study = studies.get(studyKey(r));
     return found.filter((x) => good(x.finding)).flatMap((x) => {
-      const value = x.finding.value;
       const named = form.arms.filter((a) => a.name.trim() && new RegExp(`(?<![\\p{L}\\p{N}])${escaped(a.name)}(?![\\p{L}\\p{N}])`, 'iu').test(x.comparison));
-      // All the arms compared, or none: one that is not matched means the text is not laid out arm by arm.
-      const perArm = (pattern) => { const hits = named.map((a) => value.match(after(a.name, pattern))); return hits.every(Boolean) ? hits : []; };
-      const events = perArm(EVENTS); const means = perArm(MEAN);
-      const effects = [...value.matchAll(EFFECT)];
-      const effect = effects.length === 1 ? effects[0].slice(1) : [];
-      return (named.length ? named : form.arms.length ? form.arms : [null]).map((a) => {
-        const at = named.indexOf(a);
-        return [r.group || r.id, r.id, r.year, r.text, good(form.design), a ? label(a.name) : '', a ? good(a.n) : '', x.kind, label(x.outcome), label(x.timepoint), label(x.comparison), label(x.population),
-          events[at]?.[1], events[at]?.[2], means[at]?.[1], means[at]?.[2], ...Array.from({ length: 5 }, (_, i) => effect[i]), value, x.finding.quote];
-      });
+      // The arms compared, where at least two are recognised; else every arm of the paper.
+      const arms = named.length > 1 ? named : form.arms.length ? form.arms : [null];
+      const effect = effectOf(x);
+      return arms.map((a) => [study.label, study.reports, r.id, r.year, r.text, good(form.design), a ? label(a.name) : '', a ? good(a.n) : '', x.kind, label(x.outcome), label(x.timepoint), label(x.comparison), label(x.population),
+        '', '', '', '', ...Array.from({ length: 5 }, (_, i) => effect[i]), x.finding.value, x.finding.quote]);
     });
   });
   return toCsv([head, ...rows]);
@@ -317,7 +366,7 @@ const models = (list) => tally(list.map((x) => x.model || 'model not recorded'))
 function aiUseMd(review, papers, standing, assessed, summary) {
   const records = live(review);
   const all = Object.values(review.records);
-  const lines = ['# Use of AI, and what people decided', '', ...[notCalled(standing), standing.oneReviewer].filter(Boolean).flatMap((s) => [s, '']), 'An AI suggestion is never counted as a decision. Only what a person typed into a sheet counts.', '', '## What a model suggested, extracted or drafted', ''];
+  const lines = ['# Use of AI, and what people decided', '', ...[notCalled(standing), standing.single].filter(Boolean).flatMap((s) => [s, '']), 'An AI suggestion is never counted as a decision. Only what a person typed into a sheet counts.', '', '## What a model suggested, extracted or drafted', ''];
   const suggestions = [['Gemini', 1, (r) => r.suggestion], ['Gemini', 2, (r) => r.fullSuggestion], ['Claude', 1, (r) => r.claude?.[1]], ['Claude', 2, (r) => r.claude?.[2]]]
     .map(([ai, pass, of]) => ({ ai, pass, of, given: records.filter(of) })).filter((s) => s.given.length);
   for (const { ai, pass, of, given } of suggestions) lines.push(`- Screening suggestions, pass ${pass}, ${ai}: ${given.length} records (${ai === 'Claude' ? 'exact Claude model not recorded' : models(given.map(of))})`);
@@ -368,7 +417,7 @@ function aiUseMd(review, papers, standing, assessed, summary) {
 
   lines.push('', '## What no person has checked', '',
     `- Extracted values: ${forms.length} paper(s). A script compared each value with its quote and the quote with the paper; no confirmation by a person is recorded.`,
-    '- The split of findings into the columns of data.csv, which a script reads from the finding text.',
+    '- In data.csv a script fills the effect and interval columns from the finding text. An empty cell means "not filled in", not "not reported": events, total, mean and sd are left for a person.',
     ...(bias.length ? ['- The answers to the single signalling questions and the quotes behind them: people confirm domain judgements, not each answer.'] : []),
     ...(assessed ? [] : ['- Risk of bias and certainty: not assessed.']),
     `- Duplicates merged by the script's rules without a question: up to ${all.filter((r) => r.duplicateOf).length} record(s) were merged in all.`,
@@ -390,12 +439,12 @@ export function buildReport(review, papers, { summary } = {}) {
   }
   const standing = standingOf(review);
   const graded = assessed ? [...new Set(Object.values(review.judgements.bias ?? {}).map((e) => e.outcome))].flatMap((outcome) => bodies(review, outcome).bodies.filter((b) => b.trials.length)) : [];
-  const notes = [notCalled(standing), standing.oneReviewer, cutNote(review), assessed && graded.length ? '' : 'Risk of bias and certainty were not assessed.'];
+  const notes = [notCalled(standing), standing.single, cutNote(review), assessed && graded.length ? '' : 'Risk of bias and certainty were not assessed.'];
   return {
     name: standing.name, missing: standing.missing, counts: total,
     files: {
       'prisma.svg': flowSvg(total, `PRISMA 2020 flow diagram. ${standing.name}: ${review.topic}`, notes),
-      'prisma.csv': flowCsv(total), 'checklist.md': checklistMd(review, standing, assessed), 'searches.md': searchesMd(review, standing),
+      'prisma.csv': flowCsv(total), 'checklist.md': checklistMd(review, standing, assessed, papers.some((p) => p.form)), 'searches.md': searchesMd(review, standing),
       'data.csv': dataCsv(papers), 'ai-use.md': aiUseMd(review, papers, standing, assessed, summary),
     },
   };

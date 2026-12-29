@@ -74,7 +74,7 @@ test('report: the name, one reviewer, cut searches and no assessment are said', 
   const out = buildReport(r, []);
   assert.equal(out.name, 'Evidence review');
   for (const name of ['prisma.svg', 'checklist.md', 'searches.md']) assert.match(out.files[name], /found 500 and only 1 were taken|Cut off/, name);
-  for (const name of ['prisma.svg', 'checklist.md', 'ai-use.md']) assert.match(out.files[name], /Only one person \(AB\)/, name);
+  for (const name of ['prisma.svg', 'checklist.md', 'ai-use.md']) assert.match(out.files[name], /judged by one person only \(AB\)/, name);
   assert.match(out.files['prisma.svg'], /were not assessed/);
   assert.doesNotMatch(out.files['prisma.svg'], /systematic review/i);
   assert.match(out.files['checklist.md'], /\| 1 \| Title \|.*not met: no protocol/);
@@ -101,27 +101,113 @@ test('svg: escaped, and long reasons and words stay inside their boxes', () => {
   }
 });
 
-test('data.csv: verified values, and numbers in their columns only where the finding says which is which', () => {
-  const fact = (value, ok = true) => ({ value, quote: `q ${value}`, ok });
-  const form = {
-    design: fact('randomised'), arms: [{ name: 'zinc', n: fact('100') }, { name: 'placebo', n: fact('99', false) }],
-    results: [
-      { outcome: 'cure', timepoint: '', comparison: 'zinc vs placebo', population: '', finding: fact('zinc 12/100, placebo 20/99; RR 0.61 (95% CI 0.31-1.18)') },
-      { outcome: 'days', timepoint: '', comparison: 'zinc vs placebo', population: '', finding: fact('zinc mean 4.1 (SD 1.2) vs placebo mean 5.0 (SD 1.4)') },
-      { outcome: 'order', timepoint: '', comparison: 'zinc vs placebo', population: '', finding: fact('12/100 with zinc and 20/99 with placebo') },
-      { outcome: 'unchecked', timepoint: '', comparison: '', population: '', finding: fact('zinc 1/2', false) },
-    ],
-    harms: [{ event: '=cmd', finding: fact('nausea was "more common"') }],
+const fact = (value, ok = true) => ({ value, quote: `q ${value}`, ok });
+const paperOf = (findings, { id = 'R1', group = '', arms = ['surgery', 'control'], comparison = 'surgery vs control', timepoint = '5 years' } = {}) => ({
+  record: { id, group, year: '2020', text: 'full' }, text: '',
+  form: { design: fact('randomised'), arms: arms.map((name) => ({ name, n: fact('100') })), harms: [], results: findings.map((f) => ({ outcome: 'o', timepoint, comparison, population: 'all', finding: typeof f === 'string' ? fact(f) : f })) },
+});
+const rowsOf = (...papers) => {
+  const [head, ...rows] = parseCsv(Buffer.from(dataCsv(papers)));
+  return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+};
+const effectOf = (finding, more) => { const [r] = rowsOf(paperOf([finding], more)); return [r.effect_measure, r.effect, r.ci_low, r.ci_high].join(' '); };
+
+test('data.csv: no number per arm is read from the text, whatever it looks like', () => {
+  for (const finding of [
+    'At 1 year, surgery 12/100, control 20/100; at 5 years, surgery 30/100, control 40/100',
+    'In diabetics, surgery 5/10, control 6/10. Overall, surgery 30/100, control 40/100',
+    'resection vs control: 12/100 vs 20/100', 'surgery 120/80 mmHg, control 130/90 mmHg', 'surgery mean 4.1 (SD 1.2), control mean 5.0 (SD 1.4)',
+  ]) {
+    const rows = rowsOf(paperOf([finding]));
+    assert.equal(rows.length, 2, finding);
+    for (const r of rows) assert.deepEqual([r.events, r.total, r.mean, r.sd, r.finding, r.quote], ['', '', '', '', finding, `q ${finding}`]);
+  }
+});
+
+test('data.csv: an effect only when the finding holds one, labelled, with its own interval', () => {
+  assert.equal(effectOf('HR 0.75 (95% CI 0.60-0.94)'), 'HR 0.75 0.60 0.94');
+  assert.equal(effectOf('HR 0\u00b775 (95% CI 0\u00b760\u20130\u00b794)'), 'HR 0.75 0.60 0.94');
+  assert.equal(effectOf('hazard ratio 0.8, 95% confidence interval 0.7 to 0.9; p=0.01'), 'hazard ratio 0.8 0.7 0.9');
+  assert.equal(effectOf('standardised mean difference -0.30 (95% CI -0.50 to -0.10)'), 'standardised mean difference -0.30 -0.50 -0.10');
+  for (const finding of [
+    'mean HR 72 bpm', 'HR 72', 'HR 0.75', 'mean HR 72.5 (95% CI 70.1-74.0)', 'heart rate (HR) 72.5 (95% CI 70.1-74.0)',
+    'HR 0.75 (95% CI 0.60-0.94); adjusted HR 0.70 (95% CI 0.55-0.90)', 'HR 0.75 (95% CI 0.60-0.94) and 0.80 (95% CI 0.70-0.95)',
+    'at 1 year HR 0.75 (95% CI 0.60-0.94)', 'In diabetics, HR 0.75 (95% CI 0.60-0.94)', 'HR 0.75 (95% CI 0.60-0.94) in the per-protocol set',
+    'HR 1.75 (95% CI 0.60-0.94)', 'MD 3.0 (95% CI 1.0-5.0) in median survival', 'RR 18.5 (95% CI 17.0-20.0) breaths',
+  ]) assert.equal(effectOf(finding), '   ', finding);
+  assert.match(buildReport(review([rec('R1', { two: 'include' })]), [paperOf(['x'])]).files['ai-use.md'], /empty cell[^\n]*not filled in[^\n]*not[^\n]*not reported/i);
+});
+
+test('data.csv: one study whatever way its name is typed, each row naming study and report; unverified and formula-like', () => {
+  const rows = rowsOf(paperOf(['surgery 1/2'], { id: 'R2', group: 'Alpha' }), paperOf(['=cmd', fact('unchecked', false)], { id: 'R1', group: 'ALPHA', arms: ['a'] }));
+  assert.deepEqual([...new Set(rows.map((r) => `${r.study} ${r.record} ${r.study_reports}`))], ['ALPHA R1 2', 'ALPHA R2 2']);
+  assert.ok(!rows.some((r) => r.finding === 'unchecked'));
+  assert.match(dataCsv([paperOf(['=cmd'])]), /"'=cmd"/);
+});
+
+test('a reason changed after agree is never published', () => {
+  const r = review([rec('R1', { two: 'exclude', why: 'wrong population' })]);
+  for (const who of ['AB', 'CD']) r.records.R1.human[2][who].reason = 'wrong comparator';
+  assert.throws(() => counts(r), /not up to date.*agree a --pass 2.*R1/);
+  // A third reviewer has judged only another record: agree keeps the old agreement, so the way out is theirs.
+  const three = review([rec('R1', { two: 'exclude', why: 'wrong population' }), rec('R2', { two: 'include', by: ['AB', 'CD', 'EF'] })]);
+  for (const who of ['AB', 'CD']) three.records.R1.human[2][who].reason = 'wrong comparator';
+  assert.throws(() => counts(three), /--pass 2 --reviewer <initials> --new.*R1/);
+});
+
+test('a web hit counts once, also unmatched first and confirmed later, or unmatched again', () => {
+  const later = rec('R1', { two: 'include', sources: ['web search'], doi: '10.1/x' });
+  const miss = { title: 'Nowhere to be found', doi: '', pmid: '', reason: 'no database record' };
+  const c = counts(review([later], { unmatched: [{ title: 'Another wording', doi: '10.1/X', pmid: '', reason: '' }, miss, { ...miss, title: 'Nowhere, to be found.' }] }));
+  assert.deepEqual([c.identified['web search'], c.unconfirmed, c.screened, c.duplicates], [2, 1, 1, 0]);
+  const held = rec('R2', { two: 'include' });
+  const d = counts(review([held], { unmatched: [{ title: held.title, doi: '', pmid: '', reason: '' }] }));
+  assert.deepEqual([d.identified['web search'], d.unconfirmed, d.duplicates], [1, 0, 1]);
+});
+
+test('source kinds, and what counts as two databases', () => {
+  const kind = (name) => {
+    const c = counts(review([rec('R1', { two: 'include', sources: [name] })]));
+    return c.other.screened ? 'other' : /Registers \(n/.test(flowSvg(c, 't', [])) ? 'register' : 'database';
   };
-  const csv = dataCsv([{ record: { id: 'R1', group: '<A&B>', year: '2020', text: 'full' }, form, text: '' }]);
-  const [head, ...rows] = parseCsv(Buffer.from(csv));
-  const get = (outcome, arm) => Object.fromEntries(head.map((h, i) => [h, rows.find((r) => r[8] === outcome && r[5] === arm)?.[i]]));
-  assert.deepEqual(['events', 'total', 'effect_measure', 'effect', 'ci_low', 'ci_high', 'arm_n'].map((k) => get('cure', 'zinc')[k]), ['12', '100', 'RR', '0.61', '0.31', '1.18', '100']);
-  assert.deepEqual([get('cure', 'placebo').events, get('cure', 'placebo').arm_n], ['20', '']);
-  assert.deepEqual([get('days', 'placebo').mean, get('days', 'placebo').sd, get('days', 'placebo').events], ['5.0', '1.4', '']);
-  assert.deepEqual([get('order', 'zinc').events, get('order', 'zinc').finding], ['', '12/100 with zinc and 20/99 with placebo']);
-  assert.ok(!rows.some((r) => r[8] === 'unchecked'));
-  assert.match(csv, /"'=cmd"/);
+  for (const name of ['Cochrane Central Register of Controlled Trials', 'CENTRAL', 'Embase', 'Web of Science', 'Science Citation Index', 'Some new index']) assert.equal(kind(name), 'database', name);
+  for (const name of ['ClinicalTrials.gov', 'WHO ICTRP', 'EU CTR', 'EU Clinical Trials Register', 'EudraCT', 'ISRCTN', 'ANZCTR', 'ChiCTR', 'DRKS']) assert.equal(kind(name), 'register', name);
+  for (const name of ['web search', 'Google Scholar', 'citation searching', 'citation chasing', 'snowballing', 'manual search', 'hand-searching', 'reference list checking']) assert.equal(kind(name), 'other', name);
+  const called = (...sources) => {
+    const r = review([rec('R1', { two: 'include' })], { protocol: {} });
+    r.searches = sources.map((source) => ({ ...r.searches[0], source }));
+    return buildReport(r, []).name;
+  };
+  for (const pair of [['PubMed', 'Europe PMC'], ['PubMed', 'MEDLINE (Ovid)'], ['Embase', 'Embase via Ovid'], ['PubMed', 'ClinicalTrials.gov'], ['PubMed', 'snowballing']]) assert.equal(called(...pair), 'Evidence review', pair.join());
+  assert.equal(called('PubMed', 'Embase'), 'Systematic review');
+  const r = review([rec('R1', { two: 'include' })]);
+  r.searches[0].source = 'Some new index';
+  assert.match(buildReport(r, []).files['searches.md'], /Counted as: database/);
+});
+
+test('single screening is said pass by pass', () => {
+  const r = review([rec('R1', { two: 'include' }), rec('R2', { one: 'exclude' })]);
+  delete r.records.R1.human[2].CD;
+  r.records.R1.agreed[2].by = 'AB';
+  const { files } = buildReport(r, []);
+  for (const name of ['prisma.svg', 'checklist.md', 'ai-use.md']) assert.match(files[name].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), /pass 2 \(full text\): 1 of 1 record was judged by one person only \(AB\)/i, name);
+  assert.doesNotMatch(files['checklist.md'], /pass 1 \(title/i);
+});
+
+test('records sharing an accession number are both counted; retracted without text is not retrieved; abstract only is counted', () => {
+  const two = [rec('R1', { one: 'exclude' }), rec('R2', { one: 'exclude' })];
+  for (const r of two) r.sources = [{ name: 'PubMed', id: 'AN1' }];
+  const c = counts(review(two));
+  assert.deepEqual([c.identified.PubMed, c.screened, c.duplicates], [2, 2, 0]);
+  const d = counts(review([rec('R3', { text: 'none', retracted: true }), rec('R4', { two: 'include', text: 'abstract' })]));
+  assert.deepEqual([d.notRetrieved, d.assessed, d.abstractOnly], [1, 1, 1]);
+});
+
+test('reviewers who name different trials stop it', () => {
+  const r = review([rec('R1', { two: 'include' })]);
+  r.records.R1.human[2].AB.trial = 'ALPHA';
+  r.records.R1.human[2].CD.trial = 'BETA';
+  assert.throws(() => counts(r), /different trials.*R1/);
 });
 
 test('command: writes the files, and after a refusal none looks current', async (t) => {
@@ -143,6 +229,12 @@ test('command: writes the files, and after a refusal none looks current', async 
   assert.match(ai, /Pass 1, against Claude: 1 \(AB \+ CD: 1\): R2/);
   assert.match(ai, /Records judged at pass 1: AB: 2, CD: 2/);
   assert.match(ai, /without a current extraction[^\n]*R1/);
+  assert.match(readFileSync(join(dir, 'checklist.md'), 'utf8'), /\| 9 \|.*to be written by the authors/);
+  // An author's edits survive any number of runs.
+  writeFileSync(join(dir, 'checklist.md'), 'edited by hand');
+  assert.equal((await run()).code, 0);
+  assert.equal((await run()).code, 0);
+  assert.equal(readFileSync(join(dir, 'previous-checklist.md'), 'utf8'), 'edited by hand');
   // A drafted and unconfirmed judgement stops the report.
   r.judgements = { bias: { 'cure|r1': { tool: 'rob2', outcome: 'cure', trial: 'R1', basis: {}, flags: [], results: [], answers: {}, computed: {} } } };
   save();

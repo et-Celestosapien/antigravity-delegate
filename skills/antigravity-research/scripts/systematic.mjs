@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { readQuota } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { dedupe } from './duplicates.mjs';
 import * as judgements from './judgements.mjs';
-import { REPORT_FILES, buildReport } from './prisma.mjs';
+import { REPORT_FILES, buildReport, kindOf } from './prisma.mjs';
 import { add, gather, lanes, load, stillOpen, today, update } from './research.mjs';
 import { GEMINI, agree, atPass, collect, decoded, initials, parseCsv, screeningSheet, settleRows, withdraw } from './sheets.mjs';
 import { parseExport, searchPubmed, searchTrials } from './sources.mjs';
@@ -31,7 +31,7 @@ systematic grade <topic> --outcome "<outcome>" [--reviewer <initials>] [--semico
 systematic confirm <topic> --file <csv> --reviewer <initials>   reads a filled bias or grade sheet
 systematic withdraw <topic> --tool rob2|robins-i|grade --outcome "<outcome>" --reviewer <initials> [--yes]   removes that person's judgements
 systematic drop <topic> --outcome "<outcome>" [--tool rob2|robins-i|grade] [--trial <trial>] [--yes]   removes drafts nobody has judged
-systematic report <topic>   PRISMA 2020 flow, checklist, searches, data.csv and the use of AI; earlier report files become previous-<name>`;
+systematic report <topic>   PRISMA 2020 flow, checklist, searches, data.csv and the use of AI; earlier report files become previous-<name>, every earlier checklist is kept`;
 const SOURCES = { pubmed: ['PubMed', searchPubmed], trials: ['ClinicalTrials.gov', searchTrials] };
 
 function fail(message) { throw new Error(message); }
@@ -75,7 +75,7 @@ function importExport(topic, o) {
   for (const r of records) Object.assign(r, { source: o.database, sources: [{ name: o.database, id: r.sources[0].id }] });
   const entry = { source: o.database, query: o.query, date: o.date, hits: records.length + unread, taken: records.length, cut: false, skipped: skipped.length, file: createHash('sha256').update(bytes).digest('hex') };
   const done = log(topic, entry, records, `import: ${o.database}`);
-  return { database: o.database, records: records.length, ...done, encoding, skipped, ...(skipped.length ? { note: `${skipped.length} part(s) of the file were not read: see skipped` } : {}) };
+  return { database: o.database, countedAs: kindOf(o.database), records: records.length, ...done, encoding, skipped, ...(skipped.length ? { note: `${skipped.length} part(s) of the file were not read: see skipped` } : {}) };
 }
 
 function duplicates(topic, o) {
@@ -339,10 +339,16 @@ function reportCommand(topic) {
   opened(topic);
   const dir = join('research', topic);
   // An earlier report is set aside first, so that after a refusal none is left that looks current.
+  const stuck = [];
   for (const name of REPORT_FILES) {
-    if (!existsSync(join(dir, name))) continue;
-    try { renameSync(join(dir, name), join(dir, `previous-${name}`)); } catch (error) { fail(`${join(dir, name)} cannot be set aside (${error.code}): close it, then run report again`); }
+    const file = join(dir, name);
+    if (!existsSync(file)) continue;
+    // The checklist is the one people write in: each earlier one is kept.
+    let aside = join(dir, `previous-${name}`);
+    for (let n = 2; name === 'checklist.md' && existsSync(aside); n++) aside = join(dir, `previous-${n}-${name}`);
+    try { renameSync(file, aside); } catch (error) { stuck.push(`${file} (${error.code})`); }
   }
+  if (stuck.length) fail(`cannot be set aside, close and run report again: ${stuck.join(', ')}`);
   const review = load(topic);
   const { files, name, missing, counts } = buildReport(review, gather(topic, review), { summary: existsSync(join(dir, 'summary.md')) });
   for (const [file, content] of Object.entries(files)) writeFileSync(join(dir, file), content);
