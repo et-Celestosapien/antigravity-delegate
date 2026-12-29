@@ -3,7 +3,7 @@
 Pages read on 2026-12-25: Cochrane Handbook version 6.5, chapter 14, section 14.2 (https://www.cochrane.org/authors/handbooks-and-manuals/handbook/current/chapter-14) and the GRADE Handbook, updated October 2013, section 5 (https://gdt.gradepro.org/app/handbook/handbook.html). The GRADE Handbook says newer text replaces parts of it (https://book.gradepro.org); that book was not read.
 The wording below is ours.
 
-**Start:** randomised trials high, other studies low. With ROBINS-I the Handbook also allows every design to start high, then usually two levels down for non-randomised studies; this script does not do that. Randomised and non-randomised studies are rated as separate bodies of evidence.
+**Start:** randomised trials high, other studies low, by the design a person confirmed for each study. With ROBINS-I the Handbook also allows every design to start high, then usually two levels down for non-randomised studies; this script does not do that. Randomised and non-randomised studies are rated as separate bodies of evidence.
 
 A study judged at critical risk of bias goes into no body of evidence and is named as left out; if only such studies remain there is no level.
 

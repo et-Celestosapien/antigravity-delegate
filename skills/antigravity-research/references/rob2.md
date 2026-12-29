@@ -23,7 +23,7 @@ Answers: yes, probably yes, probably no, no, no information. Below Y = yes or pr
 | 2.4 | Would such departures probably change the outcome? | 2.3 Y |
 | 2.5 | Did the groups have such departures to a similar degree? | 2.4 Y or NI |
 | 2.6 | Does the analysis answer what assigning the treatment does? | always |
-| 2.7 | Might miscounting or omitting randomised people shift the result much? | 2.6 N or NI |
+| 2.7 | Could results shift much because randomised people were analysed outside their assigned group? | 2.6 N or NI |
 | 3.1 | Is the outcome known for everyone randomised, or very nearly? | always |
 | 3.2 | Has it been shown that the gaps in outcome data did not distort the result? (no "no information") | 3.1 N or NI |
 | 3.3 | Might whether a value is missing be linked to what that value would have been? | 3.2 N |

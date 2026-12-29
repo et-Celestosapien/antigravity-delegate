@@ -215,7 +215,7 @@ test('bias: abstract only, another trial design, the wrong tool, a failed worker
   const s = sandbox(t);
   await s.start(undefined, [A, B, C]);
   s.change((r) => { r.records[A].text = 'abstract'; });
-  s.replies({ bias: { [A]: drafted(A), [B]: drafted(B, { kind: 'cluster' }), [C]: drafted(C, { kind: 'not randomised' }) } });
+  s.replies({ bias: { [A]: drafted(A, { results: [] }), [B]: drafted(B, { kind: 'cluster' }), [C]: drafted(C, { kind: 'not randomised' }) } });
   const none = await s.script('systematic', { FAKE_GEMINI: '0.05' })('bias', 'a', '--tool', 'rob2', '--outcome', 'Overall survival');
   assert.equal(none.code, 1);
   assert.match(none.json.failed[0], /not started: Gemini quota/);
@@ -235,6 +235,9 @@ test('bias: abstract only, another trial design, the wrong tool, a failed worker
   assert.match(bare.err, /only an abstract was read/);
   assert.match(bare.err, /cluster trial is judged outside the draft/);
   ok(await s.confirm('ab', s.filled(made.sheet, { [`${A}|D1`]: ['low', 'read in the registry'] })));
+  // M2: a trial read from an abstract alone leaves the outcome only with a reason.
+  const rest = Object.fromEntries(['D1', 'D2', 'D3', 'D4', 'D5'].map((i) => [`${A}|${i}`, ['high', 'seen elsewhere']]));
+  assert.match((await s.confirm('ab', s.filled(made.sheet, { ...rest, [`${A}|overall`]: 'not reported' }))).err, /a reason is required: only an abstract/);
   // A design whose quote is not in the paper drafts nothing.
   s.change((r) => { delete r.judgements.design.med103; });
   s.replies({ bias: { [C]: { ...drafted(C), design: { kind: 'randomised', paper: C, quote: 'randomised in a way never said' } } } });

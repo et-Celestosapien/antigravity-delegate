@@ -41,6 +41,10 @@ Answers: yes, probably yes, probably no, no, no information (1.1 has no "no info
 | 7.2 | Does this look chosen for its value among several analyses? | always |
 | 7.3 | Does this look chosen for its value among several groups of people? | always |
 
+## What a person confirms
+
+The AI drafts each study's design with its quote; a person accepts or corrects it in the sheet's design row (a correction needs a reason), and only that decides the tool and GRADE's start level. A failed quote is marked on its answer, whatever the answer. A judgement one person made alone opens again once a second reviewer judges with the same tool and outcome. A study judged critical overall goes into no GRADE body.
+
 ## Judgements
 
 Low, moderate, serious, critical, or no information.

@@ -29,7 +29,7 @@ export const TOOLS = {
 2.4 Would such departures probably change the outcome?
 2.5 Did the groups have such departures to a similar degree?
 2.6 Does the analysis answer what assigning the treatment does?
-2.7 Might miscounting or omitting randomised people shift the result much?
+2.7 Could results shift much because randomised people were analysed outside their assigned group?
 3.1 Is the outcome known for everyone randomised, or very nearly?
 3.2 Has it been shown that the gaps in outcome data did not distort the result?
 3.3 Might whether a value is missing be linked to what that value would have been?
@@ -84,7 +84,7 @@ export const TOOLS = {
 // Shown beside each ROBINS-I domain: the published criteria, in our words. No algorithm exists, so a person judges.
 const CRITERIA = {
   D1: 'low: no confounding expected. moderate: all important domains measured well and controlled. serious: an important domain not measured or controlled, or measured so poorly that serious residual confounding is expected. critical: confounding cannot be controlled, or negative controls show strong unmeasured confounding',
-  D2: 'low: all eligible included and follow-up starts with the intervention. moderate: selection may relate to intervention and outcome but was adjusted for, or a start gap that matters little or was adjusted. serious: related selection not adjusted, or much early follow-up is lacking while the rate ratio is not constant. critical: very strong unadjusted selection, or a large part of follow-up is lacking',
+  D2: 'low: all eligible included and follow-up starts with the intervention. moderate: who got in may be tied to both treatment and result but this was adjusted for, or a late start of observation that matters little or was adjusted. serious: such a tie not adjusted, or a large slice of early follow-up is missing although the effect changes over time. critical: very strong unadjusted selection, or a large part of follow-up is lacking',
   D3: 'low: groups well defined from information recorded at the time. moderate: well defined, partly determined later. serious: not well defined, or major parts could be affected by knowing the outcome. critical: extreme misclassification',
   D4: 'low: only usual-practice departures, or unlikely to matter. moderate: departures beyond usual practice with a slight expected effect. serious: lopsided departures that probably shifted the outcome. critical: substantial ones',
   D5: 'low: data reasonably complete, similar across groups, or well handled. moderate: slight differences the analysis probably did not remove. serious: substantial differences or wrong handling. critical: critical differences that cannot be addressed',
