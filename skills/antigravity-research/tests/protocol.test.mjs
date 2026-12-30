@@ -409,6 +409,24 @@ test('merge: a text beats a mark, a marked record with the copy\'s text loses it
   assert.equal(s.rec('MED-1').notRetrieved, true);
 });
 
+test('merge onto a marked record: agreed verdicts given on the copy are kept and named, with the way out', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  await s.ok(s.mark('MED-1', '--not-retrieved'));
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const done = await s.merge();
+  assert.equal(s.rec('MED-1').notRetrieved, true);
+  assert.deepEqual(done.setAsideUnderMark, [{ id: 'MED-1', reviewers: ['AB', 'CD'], undoMark: 'research fetch a --paper MED-1' }]);
+  assert.equal((await s.ok(s.systematic('dedupe', 'a'))).json.setAsideUnderMark, undefined);
+  const [script, ...args] = done.setAsideUnderMark[0].undoMark.split(' ');
+  await s.ok(s[script](...args));
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  const { counts } = (await s.ok(s.systematic('report', 'a'))).json;
+  assert.deepEqual([counts.notRetrieved, counts.studies], [0, 2]);
+});
+
 test('undoing a mark brings back the supplied text; a mark set before any fetch still asks which text is open', async (t) => {
   const s = await twins(t);
   await s.ok(s.mark('MED-1', '--not-retrieved'));

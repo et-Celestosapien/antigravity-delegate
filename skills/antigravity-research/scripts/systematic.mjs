@@ -143,7 +143,7 @@ const whole = (r) => r.text === 'full' || r.text === 'pdf';
 function texts(review, before) {
   const t = review.topic;
   const records = Object.values(review.records);
-  const out = { markRemoved: [], otherTexts: [], extractionSetAside: [] };
+  const out = { markRemoved: [], otherTexts: [], extractionSetAside: [], setAsideUnderMark: [] };
   for (const r of records) {
     if (r.duplicateOf) continue;
     const was = before.get(r.id);
@@ -155,6 +155,9 @@ function texts(review, before) {
     if (!r.notRetrieved && members.some((m) => before.get(m.id).marked)) {
       out.markRemoved.push({ id: r.id, why: `${whole(r) ? `there is a full text (research/${t}/papers/${textFile(r)})` : 'there are full-text verdicts'}: the "not retrieved" mark no longer counts`, ...(r.text ? {} : { next: `research fetch ${t}` }) });
     }
+    // A marked record asks nobody to judge, so verdicts a copy brings are named here or nowhere.
+    const under = r.notRetrieved ? [...new Set(members.flatMap((m) => before.get(m.id).judged))].filter((who) => !r.human?.[2]?.[who]).sort() : [];
+    if (under.length) out.setAsideUnderMark.push({ id: r.id, reviewers: under, undoMark: `research fetch ${t} --paper ${r.id}` });
     if (members.length < 2 || !whole(r)) continue;
     const others = members.filter((m) => whole(m) && paperText(t, `${m.id}.txt`) !== shown).map((m) => `research/${t}/papers/${m.id}.txt`);
     if (others.length) out.otherTexts.push({ id: r.id, used: `research/${t}/papers/${textFile(r)}`, alsoKept: [...new Set(others)] });
