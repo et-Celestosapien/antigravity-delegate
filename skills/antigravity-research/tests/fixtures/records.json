@@ -1,0 +1,144 @@
+[
+ {
+  "id": "35971840",
+  "source": "MED",
+  "pmid": "35971840",
+  "pmcid": "PMC9508991",
+  "doi": "10.1161/circulationaha.122.060511",
+  "title": "Iron Deficiency in Heart Failure and Effect of Dapagliflozin: Findings From DAPA-HF.",
+  "authorString": "Docherty KF, Welsh P, Verma S.",
+  "journalInfo": {
+   "journal": {
+    "title": "Circulation"
+   }
+  },
+  "pubYear": "2022",
+  "abstractText": "<h4>Background</h4>Iron deficiency is common in heart failure and associated with worse outcomes. We examined the prevalence and consequences of iron deficiency in the DAPA-HF trial (Dapagliflozin and Prevention of Adverse-Outcomes in Heart Failure) and the effect of dapagliflozin on markers of iron metabolism. We also analyzed the effect of dapagl [cut] gov; Unique identifier: NCT03036124",
+  "pubTypeList": {
+   "pubType": [
+    "Research Support, Non-U.S. Gov't",
+    "research-article",
+    "Randomized Controlled Trial",
+    "Journal Article"
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y"
+ },
+ {
+  "id": "37634149",
+  "source": "MED",
+  "pmid": "37634149",
+  "doi": "10.1056/nejmoa2307770",
+  "title": "OCT or Angiography Guidance for PCI in Complex Bifurcation Lesions.",
+  "authorString": "Holm NR, Andreasen LD, Neghabat O.",
+  "journalInfo": {
+   "journal": {
+    "title": "The New England journal of medicine"
+   }
+  },
+  "pubYear": "2023",
+  "abstractText": "<h4>Background</h4>Imaging-guided percutaneous coronary intervention (PCI) is associated with better clinical outcomes than angiography-guided PCI. Whether routine optical coherence tomography (OCT) guidance in PCI of lesions involving coronary-artery branch points (bifurcations) improves clinical outcomes as compared with angiographic guidance is  [cut] n angiography-guided PCI. (Funded by Abbott Vascular and others; OCTOBER ClinicalTrials.gov number, NCT03171311",
+  "pubTypeList": {
+   "pubType": [
+    "Comparative Study",
+    "Multicenter Study",
+    "Randomized Controlled Trial",
+    "Journal Article"
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N"
+ },
+ {
+  "id": "42805715",
+  "source": "MED",
+  "pmid": "42805715",
+  "doi": "10.1016/j.jcin.2026.06.027",
+  "title": "Stenting Technique and Clinical Outcome in True Bifurcation PCI: Insights From the OCTOBER Trial.",
+  "authorString": "Andreasen LD, Holck EN, Neghabat O.",
+  "journalInfo": {
+   "journal": {
+    "title": "JACC. Cardiovascular interventions"
+   }
+  },
+  "pubYear": "2026",
+  "abstractText": "<h4>Background</h4>Optimal stenting for true coronary bifurcation lesions is widely debated, with few studies using predefined intracoronary imaging.<h4>Objectives</h4>The aim of this study was to assess predictors and outcomes associated with a 1 vs a 2-stent technique and whether optical coherence tomographic (OCT) guidance modified the associati [cut] This OCTOBER (European Trial on Optical Coherence Tomography Optimized Bifurcation Event Reduction; NCT03171311",
+  "pubTypeList": {
+   "pubType": [
+    "Comparative Study",
+    "Multicenter Study",
+    "Randomized Controlled Trial",
+    "Journal Article"
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N"
+ },
+ {
+  "id": "39702045",
+  "source": "MED",
+  "pmid": "39702045",
+  "pmcid": "PMC11657509",
+  "doi": "10.1186/s12872-024-04376-y",
+  "title": "Cardiac findings in a phase II double-blind randomized placebo-controlled trial of combination therapy (HAZDPac) to treat COVID-19 patients.",
+  "authorString": "Hazan S, Vidal AC, Hulscher N.",
+  "journalInfo": {
+   "journal": {
+    "title": "BMC cardiovascular disorders"
+   }
+  },
+  "pubYear": "2024",
+  "abstractText": "<h4>Objective</h4>Hydroxychloroquine paired with Azithromycin, Vitamin C, Vitamin D, and Zinc (HAZDPac), was used as a multidrug therapy method to treat COVID-19 illness and superimposed secondary bacterial pneumonia. Concerns have been raised though about such combinations regarding cardiac QTc interval prolongation and risks of arrhythmias, which [cut] Clinical Trial NCT04482686",
+  "pubTypeList": {
+   "pubType": [
+    "Clinical Trial, Phase II",
+    "Retracted Publication",
+    "research-article",
+    "Randomized Controlled Trial",
+    "Journal Article"
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y"
+ },
+ {
+  "id": "PPR1400658",
+  "source": "PPR",
+  "doi": "10.21203/rs.3.rs-12008788/v1",
+  "title": "Comparative efficacy and safety of SGLT2 inhibitor plus semaglutide versus monotherapy in patients with Cardiovascular-Kidney-Metabolic Syndrome: a propensity score-matched analysis",
+  "authorString": "Qin Y, Wang Z, Shen Y.",
+  "pubYear": "2026",
+  "abstractText": "<title>Abstract</title>  <p>  Background  Cardiovascular-Kidney-Metabolic (CKM) syndrome is an increasingly recognized global health challenge driven by complex pathophysiological crosstalk among metabolic, renal, and cardiovascular systems. Although sodium-glucose cotransporter-2 inhibitors (SGLT2i) and semaglutide are established therapies, real- [cut] ",
+  "pubTypeList": {
+   "pubType": [
+    "Preprint"
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N"
+ },
+ {
+  "id": "33749597",
+  "source": "MED",
+  "pmid": "33749597",
+  "pmcid": "PMC9707488",
+  "doi": "10.4244/eijv16i16a231",
+  "title": "Selection of stenting approach for coronary bifurcation lesions.",
+  "authorString": "Chen SL..",
+  "journalInfo": {
+   "journal": {
+    "title": "EuroIntervention : journal of EuroPCR in collaboration with the Working Group on Interventional Cardiology of the European Society of Cardiology"
+   }
+  },
+  "pubYear": "2021",
+  "pubTypeList": {
+   "pubType": [
+    "editorial",
+    "Journal Article"
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "Y"
+ }
+]
