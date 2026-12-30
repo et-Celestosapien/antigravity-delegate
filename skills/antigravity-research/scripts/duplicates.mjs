@@ -512,12 +512,16 @@ export function repool(review, id, copies = Object.values(review.records).filter
 // ---- what a person said at full text holds only for the text it was said on
 
 // Which text a record shows: whose it is and its hash. Before a fetch that is title and abstract, what the sheet shows.
-export function textVersion(review, r) {
+function hashes(review, r) {
   let text = `${r.title}\n${r.abstract}`;
   if (['abstract', 'full', 'pdf'].includes(r.text)) try { text = readFileSync(join('research', review.topic, 'papers', textFile(r)), 'utf8'); } catch { /* gone: fetch says so */ }
-  return `${r.textFrom ?? r.id} ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+  const plain = text.replace(/\r\n?/g, '\n');
+  return [plain, text, plain.replaceAll('\n', '\r\n')].map((t) => createHash('sha256').update(t).digest('hex').slice(0, 16));
 }
-export const sameText = (a, b) => a.split(' ')[1] === b.split(' ')[1];
+export const textVersion = (review, r) => `${r.textFrom ?? r.id} ${hashes(review, r)[0]}`;
+const among = (on, found) => found.includes(on.split(' ')[1]);
+// Was `on` said on the text this record shows?
+export const sameText = (on, review, r) => among(on, hashes(review, r));
 
 // The places of a record's own values that hold what a person said at full text: each reviewer, the agreement, the settled trial.
 const slots = (own) => [...Object.entries(own.human?.[2] ?? {}), ...(own.agreed?.[2] ? [['agreed', own.agreed[2]]] : []), ...(own.agreed?.trial ? [['trial', own.agreed.trial]] : [])];
@@ -536,7 +540,7 @@ function put(own, slot, entry) {
 const said = (e) => !!(e?.verdict || e?.name);
 
 // Verdicts from before texts were recorded count as given on the text shown now.
-function stamp(review) {
+export function stamp(review) {
   for (const r of Object.values(review.records)) {
     const version = () => textVersion(review, review.records[r.duplicateOf ?? r.id]);
     for (const [, e] of slots(r.own ?? r)) if (said(e)) e.on ??= version();
@@ -549,12 +553,12 @@ export function retext(review) {
   const { records } = review;
   const rootOf = (id) => records[id].duplicateOf ?? id;
   const shown = new Map();
-  const at = (root) => shown.get(root) ?? shown.set(root, textVersion(review, records[root])).get(root);
+  const at = (root) => shown.get(root) ?? shown.set(root, hashes(review, records[root])).get(root);
   const changed = new Set();
   for (const r of Object.values(records)) {
     const own = r.own ?? r; const root = rootOf(r.id);
     for (const [slot, e] of slots(own)) {
-      if (!e.on || sameText(e.on, at(root))) continue;
+      if (!e.on || among(e.on, at(root))) continue;
       (own.other ??= []).push({ slot, e });
       put(own, slot);
       changed.add(root);
@@ -565,9 +569,9 @@ export function retext(review) {
     for (const item of [...own.other ?? []]) {
       const { slot, e } = item;
       let to = r;
-      if (!sameText(e.on, at(rootOf(r.id)))) {
+      if (!among(e.on, at(rootOf(r.id)))) {
         to = records[e.on.split(' ')[0]];
-        if (!to || rootOf(to.id) === rootOf(r.id) || !sameText(e.on, at(rootOf(to.id)))) continue;
+        if (!to || rootOf(to.id) === rootOf(r.id) || !among(e.on, at(rootOf(to.id)))) continue;
       }
       const target = to.own ?? to;
       const holds = slotOf(slot).reduce((o, key) => o?.[key], target);
@@ -597,14 +601,23 @@ export function retext(review) {
   }
   for (const [root, who] of stale) {
     const open = [...who].filter((w) => !records[root].human?.[2]?.[w]).sort();
-    if (open.length) records[root].stale = open;
+    if (open.length && !records[root].notRetrieved) records[root].stale = open;
   }
+}
+
+// Who settled a record by hand on a text it no longer has, until it is agreed again.
+export function settledBefore(review, root) {
+  const r = review.records[root];
+  if (r.agreed?.[2]?.verdict || r.notRetrieved) return '';
+  const past = Object.values(review.records).filter((c) => c.id === root || c.duplicateOf === root).flatMap((c) => (c.own ?? c).other ?? []);
+  return [...new Set(past.filter((x) => x.slot === 'agreed' && x.e.settled && x.e.verdict).map((x) => x.e.by))].join(', ');
 }
 
 // What a reply says about them: who has to judge which record again, and how.
 export function judgedOnAnother(review, list = Object.values(review.records).filter((r) => r.stale).map((r) => ({ id: r.id, reviewers: r.stale }))) {
   if (!list.length) return {};
-  return { judgedOnAnotherText: list, judgeAgain: `these full-text verdicts were given on another text: they are kept and do not count. Each reviewer named judges again: systematic sheet ${review.topic} --pass 2 --reviewer <initials> --new, then collect and agree` };
+  const named = list.map((x) => { const by = settledBefore(review, x.id); return by ? { ...x, settlementSetAside: by } : x; });
+  return { judgedOnAnotherText: named, judgeAgain: `these full-text verdicts were given on another text: they are kept and do not count. Each reviewer named judges again: systematic sheet ${review.topic} --pass 2 --reviewer <initials> --new, then collect and agree` };
 }
 
 // A database gave a kept record newer details: they are its own.

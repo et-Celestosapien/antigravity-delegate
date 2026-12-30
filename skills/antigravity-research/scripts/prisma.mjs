@@ -16,6 +16,10 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 // The records a verdict is wanted for: a report nobody could get needs none at pass 2.
 export const wantedAt = (review, pass) => atPass(review, pass).filter((r) => pass === 1 || (!r.retracted && r.text !== 'none'));
 
+// Only an earlier version could leave a record so; agree skips it, so this is the way out.
+export const markedOverVerdicts = (t) => `marked as not retrieved and yet judged at full text: undo the mark (research fetch ${t} --paper <id>); if nobody read the full text, then systematic withdraw ${t} --pass 2 --reviewer <initials> --yes for each and mark it again`;
+export const markedAndJudged = (review) => Object.values(review.records).filter((r) => !r.duplicateOf && r.notRetrieved && (r.human?.[2] || r.agreed?.[2]?.verdict)).map((r) => r.id);
+
 // Everything that waits for a person, in the order report meets it. The report refuses on the first; status lists all.
 export function* waiting(review) {
   const t = review.topic;
@@ -28,6 +32,8 @@ export function* waiting(review) {
   for (const pass of [1, 2]) {
     const step = `screening pass ${pass}`;
     let wanted = wantedAt(review, pass);
+    const both = pass === 2 ? markedAndJudged(review) : [];
+    if (both.length) yield { step, text: `${markedOverVerdicts(t)}: ${some(both)}` };
     // Nothing is asked of reviewers about a text nobody has fetched.
     const toFetch = pass === 2 ? wanted.filter((r) => !r.text && !r.human?.[2]) : [];
     if (toFetch.length) {

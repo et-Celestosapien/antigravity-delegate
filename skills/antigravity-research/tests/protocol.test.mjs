@@ -520,3 +520,109 @@ test('report: reasons that differ only in case or a full stop are one (P2)', asy
   await s.ok(s.systematic('agree', 'a', '--pass', '2'));
   await s.ok(s.systematic('report', 'a'));
 });
+
+// Two reviewers have judged MED-1 and MED-3 at full text, on title and abstract.
+async function judged(t) {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  return s;
+}
+
+test('not retrieved: refused when set-aside verdicts would come back with the mark (I1)', async (t) => {
+  const s = await judged(t);
+  await s.attach('MED-1', 'x.txt', 'Zinc for colds in adults, whole text');
+  const refused = await s.mark('MED-1', '--not-retrieved');
+  assert.match(refused.err, /AB and CD.*would count again.*systematic withdraw a --pass 2/);
+  assert.deepEqual([s.rec('MED-1').notRetrieved, s.rec('MED-1').text], [undefined, 'pdf']);
+  // Verdicts given on the file do not come back with the mark: it is taken, and nobody is asked about a marked record.
+  await s.attach('MED-3', 'y.txt', 'Aspirin in pregnancy, whole text');
+  await s.ok(s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'AB', '--yes'));
+  await s.ok(s.systematic('withdraw', 'a', '--pass', '2', '--reviewer', 'CD', '--yes'));
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'include');
+  await s.attach('MED-3', 'z.txt', 'Aspirin in pregnancy, corrected text');
+  await s.ok(s.mark('MED-3', '--not-retrieved'));
+  assert.deepEqual([s.rec('MED-3').notRetrieved, s.rec('MED-3').human?.[2], s.rec('MED-3').stale], [true, undefined, undefined]);
+});
+
+test('not retrieved: a record the earlier code left marked and judged is told the way out (I1)', async (t) => {
+  const s = await judged(t);
+  const review = s.state();
+  Object.assign(review.records['MED-1'], { text: 'none', imageTables: 0, notRetrieved: true, unmarked: { text: 'abstract', imageTables: 0 } });
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+  const way = /marked as not retrieved and yet judged at full text.*research fetch a --paper <id>.*MED-1/;
+  assert.match((await s.systematic('report', 'a')).err, way);
+  assert.match(JSON.stringify((await s.status()).steps), way);
+  assert.match((await s.mark('MED-1', '--not-retrieved')).err, /research fetch a --paper <id>/);
+  await s.ok(s.mark('MED-1'));
+  assert.equal(s.rec('MED-1').notRetrieved, undefined);
+  assert.doesNotMatch(JSON.stringify((await s.status()).steps), way);
+});
+
+test('collect: an old sheet read after judging again asks nobody twice (I2)', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  const made = (await s.ok(s.systematic('sheet', 'a', '--pass', '2', '--reviewer', 'AB'))).json;
+  const rows = parseCsv(readFileSync(join(s.root, made.sheet)));
+  for (const row of rows.slice(1)) row[rows[0].indexOf('decision')] = 'include';
+  await s.attach('MED-1', 'x.txt', 'Zinc for colds in adults, whole text');
+  await s.judge(2, 'AB', 'include');
+  const late = (await s.ok(s.systematic('collect', 'a', '--pass', '2', '--reviewer', 'AB', '--file', s.file('late.csv', toCsv(rows))))).json;
+  assert.equal(late.judgedOnAnotherText, undefined);
+  assert.deepEqual(late.newerStands.ids, ['MED-1']);
+  assert.match(late.newerStands.why, /AB's newer verdict stands.*not used/);
+});
+
+test('text version: verdicts stored without one do not count on a new text (M1)', async (t) => {
+  for (const change of ['file', 'import']) {
+    const s = await judged(t);
+    const review = s.state();
+    for (const r of Object.values(review.records)) for (const e of [...Object.values(r.human?.[2] ?? {}), r.agreed?.[2]]) if (e) delete e.on;
+    // A never fetched record's text is its title and abstract.
+    if (change === 'import') delete review.records['MED-1'].text;
+    writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+    if (change === 'file') await s.attach('MED-1', 'x.txt', 'Zinc for colds in adults, whole text');
+    else await s.load('CENTRAL', paper(1, 'Zinc for colds in adults').replace('Abstract 1.', 'Abstract 1, now much longer than it was.'));
+    assert.deepEqual([s.rec('MED-1').human?.[2], s.rec('MED-1').stale], [undefined, ['AB', 'CD']], change);
+  }
+});
+
+test('text version: line endings alone make no other text (M2)', async (t) => {
+  const s = await judged(t);
+  const file = join(s.dir, 'papers', 'MED-1.txt');
+  const lf = readFileSync(file, 'utf8');
+  writeFileSync(file, lf.replaceAll('\n', '\r\n'));
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  assert.equal(s.rec('MED-1').stale, undefined);
+  // A hash stored for the file as it was, CRLF here, stays valid.
+  const review = s.state();
+  const raw = createHash('sha256').update(readFileSync(file, 'utf8')).digest('hex').slice(0, 16);
+  for (const e of [...Object.values(review.records['MED-1'].human[2]), review.records['MED-1'].agreed[2]]) e.on = `MED-1 ${raw}`;
+  writeFileSync(join(s.dir, 'review.json'), JSON.stringify(review));
+  await s.ok(s.systematic('agree', 'a', '--pass', '2'));
+  assert.equal(s.rec('MED-1').stale, undefined);
+  writeFileSync(file, lf);
+});
+
+test('a third person\'s settlement set aside by a new text is named until the record is agreed again (M3)', async (t) => {
+  const s = await twins(t);
+  await s.ok(s.research('fetch', 'a'));
+  await s.judge(2, 'AB', 'include');
+  await s.judge(2, 'CD', 'exclude', 'wrong dose');
+  const agree = async (...more) => (await s.ok(s.systematic('agree', 'a', '--pass', '2', ...more))).json;
+  const rows = parseCsv(readFileSync(join(s.root, (await agree()).sheet)));
+  for (const row of rows.slice(1)) for (const [k, v] of [['decision', 'include'], ['by', 'EF']]) row[rows[0].indexOf(k)] = v;
+  await agree('--file', s.file('settled.csv', toCsv(rows)));
+  const attached = (await s.attach('MED-1', 'x.txt', 'Zinc for colds in adults, whole text')).json;
+  assert.equal(attached.judgedOnAnotherText[0].settlementSetAside, 'EF');
+  const said = async () => JSON.stringify((await s.status()).steps);
+  assert.match(await said(), /settlement by EF.*MED-1.*no longer applies/);
+  for (const who of ['AB', 'CD']) await s.judge(2, who, 'exclude', 'wrong dose');
+  assert.match(await said(), /settlement by EF.*MED-1/);
+  const done = await agree();
+  assert.deepEqual(done.earlierSettlements.records, [{ id: 'MED-1', by: 'EF', now: 'exclude' }]);
+  assert.match(done.earlierSettlements.why, /no longer applies/);
+  assert.doesNotMatch(await said(), /settlement by EF/);
+  assert.equal((await agree()).earlierSettlements, undefined);
+});

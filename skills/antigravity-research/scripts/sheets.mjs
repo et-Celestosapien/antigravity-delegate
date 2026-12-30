@@ -1,5 +1,5 @@
 // The CSV sheets people screen in: written out, read back, agreed. Only what a person typed becomes a human or agreed verdict.
-import { goesOn, judgedOnAnother, otherTrial, repool, sameText, settle, side, standing, textVersion, trialKey, trialState } from './duplicates.mjs';
+import { goesOn, judgedOnAnother, otherTrial, repool, sameText, settle, settledBefore, side, standing, textVersion, trialKey, trialState } from './duplicates.mjs';
 import { linkOf } from './research.mjs';
 import { live, toCsv } from './tables.mjs';
 
@@ -204,7 +204,7 @@ export function collect(review, pass, reviewer, rows) {
   const members = membersOf(review);
   const at = new Date().toISOString();
   const tally = { added: 0, changed: 0, unchanged: 0, empty: 0 };
-  const keptFromBefore = []; const reopened = []; const toKept = []; const elsewhere = [];
+  const keptFromBefore = []; const reopened = []; const toKept = []; const elsewhere = []; const outdated = [];
   for (const { row, id, kept, verdict, reason, trial, held, on } of decisions) {
     const record = review.records[kept];
     const mine = review.records[id];
@@ -212,10 +212,10 @@ export function collect(review, pass, reviewer, rows) {
     const before = mine.human?.[pass]?.[who];
     if (!verdict) { if (before) keptFromBefore.push(id); else tally.empty++; continue; }
     // Written on a text that is no longer the record's: kept, and nothing else follows from it.
-    if (on && !sameText(on, textVersion(review, record))) {
+    if (on && !sameText(on, review, record)) {
       const list = ((mine.own ?? mine).other ??= []);
       if (!list.some((x) => x.slot === who && x.e.on === on && x.e.verdict === verdict && x.e.reason === reason)) list.push({ slot: who, e: { verdict, reason, ...(trial ? { trial } : {}), at, on } });
-      elsewhere.push({ id: kept, reviewers: [who] });
+      (record.human?.[pass]?.[who] ? outdated : elsewhere).push({ id: kept, reviewers: [who] });
       continue;
     }
     if (id !== kept) {
@@ -246,7 +246,8 @@ export function collect(review, pass, reviewer, rows) {
   const alone = openAlone(review, pass, write);
   if (problems.length) fail(`nothing saved: ${problems.length} problem(s): ${problems.slice(0, 20).join('; ')}`);
   return {
-    reviewer: who, pass, ...tally, ...judgedOnAnother(review, elsewhere), keptFromBefore, reopened, ...(toKept.length ? { appliedToKept: toKept } : {}),
+    reviewer: who, pass, ...tally, ...judgedOnAnother(review, elsewhere),
+    ...(outdated.length ? { newerStands: { ids: outdated.map((x) => x.id), why: `${who}'s newer verdict stands for these; the row of this sheet, written on another text, is kept and was not used` } } : {}), keptFromBefore, reopened, ...(toKept.length ? { appliedToKept: toKept } : {}),
     ...(alone.length ? { openedForSecondReviewer: { count: alone.length, ids: alone.slice(0, 20), why: 'one person had settled them alone: each is open until the second reviewer has judged it' } } : {}),
   };
 }
@@ -340,7 +341,7 @@ export function settleRows(review, pass, rows) {
       || trialKey(line[`${w.toLowerCase()} trial`]) !== trialKey(state.said[w]));
     if (stale) { no('the answers have changed since this sheet was written: run agree for a new sheet'); continue; }
     const on = pass === 2 ? { on: textVersion(review, kept) } : {};
-    if (pass === 2 && !sameText(String(line['text version'] ?? '').includes(' ') ? line['text version'] : '- -', on.on)) { no('the text has changed since this sheet was written: run agree for a new sheet'); continue; }
+    if (pass === 2 && !sameText(String(line['text version'] ?? '').includes(' ') ? line['text version'] : '- -', review, kept)) { no('the text has changed since this sheet was written: run agree for a new sheet'); continue; }
     let took = false;
     if (line.decision) {
       const agreed = record.agreed?.[pass]?.verdict ? record.agreed[pass] : null;
@@ -386,6 +387,7 @@ export function agree(review, pass, { semicolon } = {}) {
   const write = writer(review);
   const members = membersOf(review);
   const fewer = []; const open = []; const renamed = []; const listed = [];
+  const settled = pass === 2 ? records.map(({ id }) => ({ id, by: settledBefore(review, id) })).filter((x) => x.by) : [];
   for (const { id } of records) {
     const record = review.records[id];
     const judged = entries(record, pass);
@@ -425,6 +427,7 @@ export function agree(review, pass, { semicolon } = {}) {
       ...(reviewers.length === 1 ? { oneReviewer: `only ${reviewers[0]} has judged: settled by that one reviewer, and the report must say so` } : {}),
       agreed: tally, settledOnOnePerson: onOne, disagreements: some(listed.map((x) => x.id)), ...(renamed.length ? { differentTrialNames: some(renamed) } : {}), judgedByFewer: some(fewer),
       ...(pass === 2 ? judgedOnAnother(review) : {}),
+      ...(settled.length ? { earlierSettlements: { records: settled.map((x) => ({ ...x, now: review.records[x.id].agreed?.[2]?.verdict ?? 'open' })), why: 'settled by hand on another text: that settlement is kept and no longer applies; tell those named' } } : {}),
       kappa: reviewers.length === 2 ? kappa(records, pass, reviewers) : `Cohen's kappa is for two reviewers, not ${reviewers.length}`,
     },
     disagreements,

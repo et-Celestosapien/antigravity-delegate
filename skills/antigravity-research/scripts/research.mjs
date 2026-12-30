@@ -9,7 +9,8 @@ import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
-import { findDuplicates, goesOn, judgedOnAnother, keepOwn, repool, retext, textFile } from './duplicates.mjs';
+import { findDuplicates, goesOn, judgedOnAnother, keepOwn, repool, retext, stamp, textFile } from './duplicates.mjs';
+import { markedOverVerdicts } from './prisma.mjs';
 import { confirm, fullText, linked, search, openText } from './europepmc.mjs';
 import { openJudgements } from './judgements.mjs';
 import { notSystematic } from './prisma.mjs';
@@ -109,6 +110,8 @@ export const update = (topic, change) => locked(topic, () => {
   const read = () => (existsSync(file) ? readFileSync(file, 'utf8') : '');
   const before = read();
   const review = load(topic);
+  // Verdicts stored without a text version get the text they were given on, before anything changes it.
+  if (review.systematic) stamp(review);
   const result = change(review);
   if (review.systematic) retext(review);
   if (read() !== before) fail(`${file} changed while this command worked, nothing was saved: run it again`);
@@ -442,14 +445,23 @@ async function fetchPapers(topic, o) {
     if (!wanted(record)) fail(`${record.id} is not going on to full text: see systematic agree`);
     return update(topic, (now) => {
       const paper = now.records[record.id];
-      const who = [...new Set([...Object.keys(paper.human?.[2] ?? {}), ...(paper.agreed?.[2]?.by?.split(' + ') ?? [])])].sort();
-      if (who.length) fail(`${paper.id}: ${who.join(' and ')} judged its full text, so it is not marked over their verdicts and nothing changed. If they did not read it: systematic withdraw ${topic} --pass 2 --reviewer <initials> --yes for each, then collect their sheets again with this row empty`);
+      if (paper.notRetrieved && (paper.human?.[2] || paper.agreed?.[2]?.verdict)) fail(`${paper.id}: ${markedOverVerdicts(topic)}; nothing changed`);
       const held = Object.values(now.records).find((c) => c.duplicateOf === paper.id && ['full', 'pdf'].includes(c.text));
       if (held) fail(`${paper.id}: its duplicate ${held.id} has the full text (research/${topic}/papers/${held.id}.txt), so it was retrieved and nothing changed`);
-      setText(now, paper.id, (own) => {
+      const mark = (review) => setText(review, paper.id, (own) => {
         if (!own.notRetrieved) own.unmarked = { text: own.text ?? null, imageTables: own.imageTables ?? 0 };
         Object.assign(own, { text: 'none', imageTables: 0, notRetrieved: true });
       });
+      // Tried on a copy: the mark changes the text back to title and abstract, and verdicts given on those return.
+      const after = structuredClone(now);
+      mark(after);
+      retext(after);
+      const judges = (c) => [...Object.keys(c.human?.[2] ?? {}), ...(c.agreed?.[2]?.by?.split(' + ') ?? [])];
+      const members = Object.values(after.records).filter((c) => c.id === paper.id || c.duplicateOf === paper.id);
+      const before = judges(paper);
+      const who = [...new Set([...before, ...members.flatMap((c) => judges(c.own ?? c))])].sort();
+      if (who.length) fail(`${paper.id}: ${who.join(' and ')} judged its full text${before.length ? '' : ' (title and abstract); those verdicts, set aside for the present text, would count again'}, so it is not marked over their verdicts and nothing changed. If they did not read it: systematic withdraw ${topic} --pass 2 --reviewer <initials> --yes for each, then collect their sheets again with this row empty`);
+      mark(now);
       const aside = setAside(formFile(topic, paper.id));
       return { ...(aside ? { extractionSetAside: aside } : {}), notRetrieved: paper.id, title: paper.title, undo: `research fetch ${topic} --paper ${paper.id}` };
     });

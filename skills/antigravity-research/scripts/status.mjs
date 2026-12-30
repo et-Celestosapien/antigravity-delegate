@@ -2,11 +2,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { bodies, biasCommand, biasState, gradeJudged, outcomesOf, trialsOf } from './judgements.mjs';
-import { buildReport, databaseKey, kindOf, waiting, wantedAt } from './prisma.mjs';
+import { buildReport, databaseKey, kindOf, markedAndJudged, markedOverVerdicts, waiting, wantedAt } from './prisma.mjs';
 import { gather, load, stillOpen, SEE_CUT } from './research.mjs';
 import { GEMINI, agree, atPass, reviewersOf } from './sheets.mjs';
 import { live } from './tables.mjs';
-import { findDuplicates } from './duplicates.mjs';
+import { findDuplicates, settledBefore } from './duplicates.mjs';
 
 const oneLine = (error) => error.message.replace(/\s*\n\s*/g, ' ');
 const some = (ids) => `${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ', ...' : ''}`;
@@ -59,6 +59,12 @@ function screeningStep(review, pass) {
     done += `; ${wanted.length - open.length} agreed`;
     if ((reviewers.length > 1 || review.oneReviewer) && wanted.some((r) => stored(copy, r) !== stored(review, r))) todo.push({ who: 'Claude', what: 'equal answers not yet settled', run });
   }
+  if (pass === 2) {
+    for (const { id } of wanted) {
+      const by = settledBefore(review, id);
+      if (by) done += `; the settlement by ${by} on ${id} was given on another text and no longer applies`;
+    }
+  }
   if (reviewers.length === 1 && !review.oneReviewer) {
     todo.push({ who: 'a second reviewer', what: `two independent reviewers are the standard; with ${reviewers[0]} alone the report says so`, run: sheet('<initials>') });
     todo.push({ who: 'the user', optional: true, what: 'only if one reviewer is all there will be, and the user has said so: record it', run: `systematic one-reviewer ${t}, then systematic agree ${t} --pass ${pass}` });
@@ -81,11 +87,13 @@ function textStep(review) {
   const none = of((r) => r.text === 'none');
   const abstract = of((r) => r.text === 'abstract');
   const agreed = live(review).every((r) => r.agreed?.[1]?.verdict);
+  const both = markedAndJudged(review);
   const supply = `research fetch ${t} --paper <id> --file <paper.pdf>`;
   const cannot = `${supply}, or if it cannot be got: research fetch ${t} --paper <id> --not-retrieved`;
   return {
     done: `${going.length - unfetched.length} of ${going.length} fetched${none.length ? `; ${none.length} with no text at all` : ''}${marked ? `; ${marked} marked not retrieved` : ''}`,
     waiting: [
+      ...(both.length ? [{ who: 'the user', what: `${markedOverVerdicts(t)}: ${some(both)}`, run: `research fetch ${t} --paper <id>` }] : []),
       ...(unfetched.length ? [{ who: 'Claude', optional: !agreed, what: `${unfetched.length} record(s) to fetch${agreed ? '' : ', once pass 1 is agreed'}`, run: `research fetch ${t}` }] : []),
       ...(none.length ? [{ who: 'the user', optional: true, what: `no text: supply the PDF, or the report counts them as not retrieved: ${some(none)}`, run: supply }] : []),
       ...(abstract.length ? [{ who: 'the user', optional: true, what: `abstract only, assessed on the abstract unless a PDF comes or it is marked: ${some(abstract)}`, run: cannot }] : []),
