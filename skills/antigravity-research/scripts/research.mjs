@@ -1,29 +1,34 @@
 #!/usr/bin/env node
 // Commands of a quick evidence review. All state is in research/<topic>/review.json under the current folder.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync, readdirSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { pickModel, quotaTable, readQuota, workerCap } from '../../antigravity-delegate/scripts/agy-run.mjs';
 import { loadModels } from '../../antigravity-delegate/scripts/models.mjs';
 import { pdfText } from '../../antigravity-digest/scripts/pdf-text.mjs';
-import { confirm, fullText, linked, search } from './europepmc.mjs';
-import { buildTables, checkSummary, claims, included, uncited } from './tables.mjs';
+import { findDuplicates, goesOn, judgedOnAnother, keepOwn, repool, retext, stamp, textFile } from './duplicates.mjs';
+import { markedOverVerdicts } from './prisma.mjs';
+import { confirm, fullText, linked, search, openText } from './europepmc.mjs';
+import { openJudgements } from './judgements.mjs';
+import { notSystematic } from './prisma.mjs';
+import { buildTables, checkSummary, claims, included, live, uncited } from './tables.mjs';
 import { paperText, quoteFault } from './text.mjs';
 import { FORM, SUGGESTED, auditPaper, checkForm, extractPaper, fits, olderForm, searchWeb, suggestRecords, summary } from './workers.mjs';
 
-const HELP = `research start <topic> --question <file.json> [--anywhere]   from the project folder; a temporary one needs --anywhere
+const HELP = `research start <topic> --question <file.json> [--anywhere] [--systematic]   from the project folder; a temporary one needs --anywhere
 research search <topic> --query <Europe PMC query> [--max 100]
 research cited <topic> --paper <id> --match <words>
 research list <topic> [--status candidate|included|excluded] [--page N]   one line per record, suggested in first
 research list <topic> --paper <id>                   one record with its abstract
-research suggest <topic>                             Gemini reads every abstract as second screener
-research screen <topic> --decisions <file.json> [--rest]   [{ "id", "include", "reason", "group"? }]; a reason names the rule broken
+research suggest <topic> [--pass 1|2]                Gemini reads every abstract as second screener; pass 2 (systematic): full texts
+research screen <topic> --decisions <file.json> [--rest]   quick reviews only: [{ "id", "include", "reason", "group"? }]; a reason names the rule broken
                                                      --rest also excludes every undecided record Gemini suggests out
-research fetch <topic>                               once every record has a decision
+research fetch <topic>                               once every record has a decision (systematic: is agreed at pass 1)
 research fetch <topic> --paper <id> --file <path.pdf|path.txt>
+research fetch <topic> --paper <id> --not-retrieved  systematic: a person says the full text cannot be got; without either option: undo that
 research websearch <topic>
 research extract <topic>
 research verify <topic>
@@ -36,9 +41,10 @@ const STATUSES = ['candidate', 'included', 'excluded'];
 const VAGUE = /low(er)?[\s-]*priority|not\s+directly\s+relevant|less\s+relevant|quick\s+review/i;
 const PAGE = 25_000; // what a tool result shows inline, with room to spare
 const SEE_REST = 'search again with --max up to 500, or narrow the query';
+export const SEE_CUT = 'run the same query again on the source named, with a higher --max (Europe PMC up to 500, PubMed and ClinicalTrials.gov up to 10000; systematic search for the last two), or narrow it';
 
 function fail(message) { throw new Error(message); }
-const today = () => new Date().toISOString().slice(0, 10);
+export const today = () => new Date().toISOString().slice(0, 10);
 const readJsonFile = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
 
 function folder(topic) {
@@ -65,26 +71,50 @@ function writeJson(file, value) {
 }
 const save = (review) => writeJson(join(folder(review.topic), 'review.json'), review);
 
+// The lock is a folder holding one empty file whose name says who holds it. It is renamed into place, so it is never seen
+// half made, and it is taken only from a process of this machine and system that is gone, however long one holds it.
+function gone(owner) {
+  const [pid, platform, host] = owner.split('~');
+  if (platform !== process.platform || host !== hostname()) return false; // cannot be told from here
+  if (Number(pid) === process.pid) return true; // left by an earlier process of this number
+  try { process.kill(Number(pid), 0); return false; } catch (error) { return error.code === 'ESRCH'; }
+}
+
 // One writer of review.json at a time. `work` is synchronous: never a network request or a worker run in here.
 function locked(topic, work) {
   const lock = join(folder(topic), 'review.lock');
-  const remove = () => rmSync(lock, { recursive: true, force: true, maxRetries: 5 });
+  const mine = `${lock}.${process.pid}.tmp`;
+  const owner = `${process.pid}~${process.platform}~${hostname()}~${randomUUID().slice(0, 8)}`;
+  // Removes that owner's file, then the folder only if empty: a lock renamed in meanwhile is not touched.
+  const release = (name) => { try { if (name) unlinkSync(join(lock, name)); rmdirSync(lock); } catch { /* gone, or another's */ } };
+  mkdirSync(mine, { recursive: true });
+  writeFileSync(join(mine, owner), '');
   for (const end = Date.now() + 10_000; ; pause(20 + 30 * Math.random())) {
-    try { mkdirSync(lock); break; } catch (error) {
-      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error; // EPERM: Windows, while it is being removed
+    try { renameSync(mine, lock); break; } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)) throw error; // EPERM, EACCES: Windows
     }
-    // A killed command leaves its lock behind.
-    // shortcut: two commands that find the same stale lock in the same instant could both get in; name an owner in it if that is ever seen
-    try { if (Date.now() - statSync(lock).mtimeMs > 30_000) remove(); } catch { /* gone already */ }
-    if (Date.now() > end) fail(`another command is still writing ${folder(topic)}: run this one again (a lock left behind is taken over after 30 seconds)`);
+    let held;
+    try { [held] = readdirSync(lock); if (!held || gone(held)) release(held); } catch { /* released meanwhile */ }
+    if (Date.now() > end) {
+      rmSync(mine, { recursive: true, force: true });
+      const [pid, , host] = held?.split('~') ?? [];
+      fail(`${host ? `process ${pid} on ${host}` : 'another command'} is still writing ${folder(topic)}: run this one again once it has ended; if no research command is running there, delete ${lock}`);
+    }
   }
-  try { return work(); } finally { remove(); }
+  try { return work(); } finally { release(owner); }
 }
 
-// Load, change and save; nothing is saved when `change` throws.
-const update = (topic, change) => locked(topic, () => {
+// Load, change and save; nothing is saved when `change` throws, or when the file is no longer what was read.
+export const update = (topic, change) => locked(topic, () => {
+  const file = join(folder(topic), 'review.json');
+  const read = () => (existsSync(file) ? readFileSync(file, 'utf8') : '');
+  const before = read();
   const review = load(topic);
+  // Verdicts stored without a text version get the text they were given on, before anything changes it.
+  if (review.systematic) stamp(review);
   const result = change(review);
+  if (review.systematic) retext(review);
+  if (read() !== before) fail(`${file} changed while this command worked, nothing was saved: run it again`);
   save(review);
   return result;
 });
@@ -108,7 +138,7 @@ function start(topic, o) {
   const quota = readQuota();
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, '.gitignore'), 'papers/\n');
-  locked(topic, () => { taken(); save({ topic, question, quotaBefore: quota, searches: [], unmatched: [], records: {} }); });
+  locked(topic, () => { taken(); save({ topic, question, ...(o.systematic ? { systematic: true } : {}), quotaBefore: quota, searches: [], unmatched: [], records: {} }); });
   const where = `review folder: ${resolve(dir)}`;
   if (!quota) return `quota unavailable\n\n${where}`;
   return ['| Antigravity quota left | Before | Resets |', '|---|---|---|',
@@ -116,17 +146,46 @@ function start(topic, o) {
       `| ${pool} ${name} | ${+(100 * b.left).toFixed(1)}% | ${b.resets ?? '-'} |`)), '', where].join('\n');
 }
 
-// Fresh database details replace the old ones; what was decided about a paper stays.
-function add(review, records, foundBy) {
+export const screeningBegan = (review) => Object.values(review.records).some((r) => r.human || r.claude || r.suggestion || r.fullSuggestion);
+// People have begun once one judged or was handed a sheet; a model's suggestions alone are said as such.
+export const peopleBegan = (review) => Object.values(review.records).some((r) => r.human) || readdirSync(folder(review.topic)).some((f) => /^screening-pass[12]-.*\.csv$/.test(f));
+// A systematic review screens only against a stored protocol.
+export function protocolFirst(review) {
+  if (!review.protocol) fail(`no protocol is stored yet: write it with the user, then run systematic protocol ${review.topic} --file <protocol.md>${peopleBegan(review) ? ' (screening has already begun: decisions are kept, and it is recorded as stored after screening had begun)' : screeningBegan(review) ? ' (AI suggestions already exist: they are kept, and it is recorded as stored after them)' : ''}`);
+}
+
+// PRISMA counts by source.
+const sourceOf = (review, source) => (review.systematic ? { source } : {});
+
+// Several databases meet in one record: each adds what it has, and an empty value takes nothing away.
+function pooled(old, record, foundBy) {
+  const name = foundBy.startsWith('cited') ? 'citation searching' : foundBy === 'websearch' ? 'web search' : 'Europe PMC';
+  const { source = name, sources = [{ name, id: record.id }], ...rest } = record;
+  const supplied = old ? Object.fromEntries(Object.entries(rest).filter(([, v]) => ![null, '', false].includes(v) && v?.length !== 0)) : rest;
+  if (old?.doi) delete supplied.doi; // another DOI under the same PubMed ID is the worse one
+  if (old?.abstract?.length >= supplied.abstract?.length) delete supplied.abstract;
+  return {
+    ...supplied, source: old?.source ?? source, trialIds: [...new Set([...(old?.trialIds ?? []), ...record.trialIds])],
+    sources: [...new Map([...(old?.sources ?? []), ...sources].map((s) => [`${s.name}\n${s.id}`, s])).values()],
+  };
+}
+
+// Fresh database details replace the old ones; what was decided about a paper, and anything the database does not give, stays.
+export function add(review, records, foundBy) {
   let added = 0;
+  const pooledAgain = new Set();
   for (const record of records) {
     const old = review.records[record.id];
     if (!old) added++;
-    const next = old ? { ...record, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables, ref: old.ref, suggestion: old.suggestion, decidedBy: old.decidedBy, titleNote: record.titleNote ?? old.titleNote } : record;
+    const fresh = review.systematic ? pooled(old, record, foundBy) : record;
+    const next = old ? { ...old, ...fresh, foundBy: old.foundBy, status: old.status, reason: old.reason, group: old.group, text: old.text, imageTables: old.imageTables } : fresh;
     if (!next.foundBy.includes(foundBy)) next.foundBy.push(foundBy);
     if (next.retracted && next.status === 'included') Object.assign(next, { status: 'excluded', reason: 'retracted' });
     review.records[record.id] = next;
+    if (old?.own) next.own = keepOwn(old, pooled({ ...old, ...old.own }, record, foundBy), foundBy);
+    if (next.duplicateOf || next.own) pooledAgain.add(next.duplicateOf ?? next.id);
   }
+  for (const id of pooledAgain) repool(review, id);
   return added;
 }
 
@@ -137,7 +196,7 @@ async function searchCommand(topic, o) {
   if (!Number.isInteger(max) || max < 1) fail('--max must be a positive whole number');
   const { hits, records } = await search(o.query, max);
   const added = update(topic, (review) => {
-    review.searches.push({ query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
+    review.searches.push({ ...sourceOf(review, 'Europe PMC'), query: o.query, date: today(), hits, taken: records.length, cut: hits > records.length });
     return add(review, records, `search: ${o.query}`);
   });
   return { query: o.query, hits, taken: records.length, added, ...(hits > records.length ? { note: `cut off: ${hits} hits, only ${records.length} taken; ${SEE_REST}` } : {}) };
@@ -160,7 +219,7 @@ async function cited(topic, o) {
   });
   for (const r of records) matched.delete(r.id);
   const added = update(topic, (review) => {
-    review.searches.push({ query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
+    review.searches.push({ ...sourceOf(review, 'citation searching'), query: `references and citations of ${paper.id}, title has: ${wanted.join(', ')}`, date: today(), hits: listed, taken: records.length });
     return add(review, records, `cited: ${paper.id}`);
   });
   return { listed, noId, titleNotMatched, notFound: matched.size, taken: records.length, added };
@@ -174,8 +233,17 @@ function typeOf({ pubTypes, title }) {
   if (/review/i.test(types) || /systematic review/i.test(title)) return 'REVIEW';
   return /(?<!non[- ]?)randomi[sz]ed/i.test(title) ? 'RCT' : '';
 }
-const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', r.openAccess && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
-const linkOf = (r) => (r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.id.replace('-', '/')}`);
+// The PMC id of the open full text: '' when there is none, undefined when Europe PMC was not yet asked about these identifiers.
+const identifiers = (r) => [r.pmid, r.pmcid, r.doi].map((x) => x ?? '').join(' ');
+const openPmcid = (r) => (r.openAccess ? r.pmcid : r.open?.ids === identifiers(r) ? r.open.pmcid : undefined);
+
+const flags = (r) => [r.retracted && 'retracted', r.preprint && 'preprint', openPmcid(r) && 'open access', !r.abstract && 'no abstract', r.imageTables && `image tables: ${r.imageTables}`, r.titleNote].filter(Boolean).join(', ');
+// A registry entry and an imported record have no page at Europe PMC.
+export function linkOf({ id, doi }) {
+  if (doi) return `https://doi.org/${doi}`;
+  if (id.startsWith('CT-')) return `https://clinicaltrials.gov/study/${id.slice(3)}`;
+  return id.startsWith('IMP-') ? '' : `https://europepmc.org/article/${id.replace('-', '/')}`;
+}
 const row = (parts) => parts.filter(Boolean).join(' | ');
 // One table cell out of a worker's words.
 const clip = (s, max) => {
@@ -188,13 +256,15 @@ const short = (title) => (title.length > 160 ? `${title.slice(0, 157)}...` : tit
 // Compact text: the whole list must be readable in one go.
 function list(topic, o) {
   const review = load(topic);
+  const unbiased = (r) => (review.systematic ? { ...r, suggestion: r.claude?.[1] && r.suggestion, fullSuggestion: r.claude?.[2] && r.fullSuggestion } : r);
+  const full = (r) => r.fullSuggestion && `full text ${suggested({ suggestion: r.fullSuggestion })}`;
   if (o.paper !== undefined) {
-    const r = known(review, o.paper);
-    return [row([r.id, r.year, typeOf(r), flags(r), r.group, r.status]), r.title, r.authors, r.journal,
-      r.pubTypes.join(', '), r.trialIds.join(', '), r.suggestion && `suggestion: ${r.suggestion.verdict}: ${r.suggestion.reason} (${[r.suggestion.trial, r.suggestion.report].filter(Boolean).join(', ')})`, r.reason && `reason: ${r.reason}`, linkOf(r), '', r.abstract || 'no abstract'].filter((x) => x !== false && x !== undefined).join('\n');
+    const r = unbiased(known(review, o.paper));
+    return [row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, r.duplicateOf && `duplicate of ${r.duplicateOf}`]), r.title, r.authors, r.journal,
+      r.pubTypes.join(', '), r.trialIds.join(', '), ...[[r.suggestion, 'suggestion'], [r.fullSuggestion, 'suggestion on the full text']].map(([s, name]) => (s ? `${name}: ${s.verdict}: ${s.reason} (${[s.trial, s.report].filter(Boolean).join(', ')})` : false)), r.reason && `reason: ${r.reason}`, linkOf(r), '', r.abstract || 'no abstract'].filter((x) => x !== false && x !== undefined).join('\n');
   }
   if (o.status !== undefined && !STATUSES.includes(o.status)) fail(`--status must be ${STATUSES.join(', ')}`);
-  const records = Object.values(review.records);
+  const records = live(review).map(unbiased);
   const trials = {};
   for (const r of records) for (const t of r.trialIds) (trials[t] ??= []).push(r.id);
   const rank = (r) => ({ RCT: 0, META: 1 })[typeOf(r)] ?? 2;
@@ -205,7 +275,7 @@ function list(topic, o) {
     ...Object.entries(trials).filter(([, ids]) => ids.length > 1).map(([trial, ids]) => `same trial ${trial}: ${ids.join(', ')}`),
     ...records.filter((r) => !o.status || r.status === o.status)
       .sort((a, b) => opinion(a) - opinion(b) || rank(a) - rank(b) || String(b.year).localeCompare(String(a.year)))
-      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, suggested(r), short(r.title)])),
+      .map((r) => row([r.id, r.year, typeOf(r), flags(r), r.group, r.status, review.systematic && r.status === 'candidate' && goesOn(r) && 'to full text', suggested(r), full(r), short(r.title)])),
   ];
   const pages = [[]];
   let size = 0;
@@ -235,16 +305,26 @@ function ownWords(reason, title) {
   return left;
 }
 
+// Duplicate pairs nobody has settled; only a systematic review has them.
+function unsettled(review) {
+  if (!review.systematic) return null;
+  const { certain, uncertain, large = [] } = findDuplicates(Object.values(review.records), review);
+  return certain.length || uncertain.length || large.length
+    ? { uncertain: uncertain.length, notYetMerged: certain.length, ...(large.length ? { largeGroups: large.length } : {}), run: `systematic dedupe ${review.topic}` } : null;
+}
+
 // What a review still lacks, so that nothing cut off or only named is forgotten.
-function stillOpen(review) {
-  const records = Object.values(review.records);
-  const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [s.query, s])); // a later full run clears it
-  const cutOff = [...last.values()].filter((s) => s.cut).map(({ query, hits, taken }) => ({ query, hits, taken }));
+export function stillOpen(review) {
+  const records = live(review);
+  const last = new Map(review.searches.filter((s) => s.cut !== undefined).map((s) => [`${s.source}\n${s.query}`, s])); // a later full run of the same source clears it
+  const cutOff = [...last.values()].filter((s) => s.cut).map(({ source = 'Europe PMC', query, hits, taken }) => ({ source, query, hits, taken }));
   const text = records.map((r) => `${r.title}\n${r.abstract}`).join('\n').toLowerCase();
   const unseen = [...new Set(review.searches.flatMap((s) => s.also_seen ?? []))].filter((name) => !text.includes(name.toLowerCase()));
+  const duplicates = unsettled(review);
   return {
-    undecided: records.filter((r) => r.status === 'candidate').length,
-    ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_REST } : {}),
+    undecided: records.filter((r) => r.status === 'candidate' && !r.notRetrieved).length,
+    ...(duplicates ? { duplicates } : {}),
+    ...(cutOff.length ? { cutOff, toSeeTheRest: SEE_CUT } : {}),
     ...(unseen.length ? { alsoSeenNotFound: unseen } : {}),
   };
 }
@@ -259,7 +339,7 @@ function ruleOf(record, reason) {
 
 // A randomised trial leaves only when both readers say so, or for a reason that is its own.
 function disputes(review, topic) {
-  const excluded = Object.values(review.records).filter((r) => r.status === 'excluded' && !r.retracted);
+  const excluded = live(review).filter((r) => r.status === 'excluded' && !r.retracted);
   const trials = excluded.filter((r) => r.decidedBy !== 'suggestion' && typeOf(r) === 'RCT');
   const tally = {};
   for (const r of excluded) { const rule = ruleOf(r, r.reason); tally[rule] = (tally[rule] ?? 0) + 1; }
@@ -271,7 +351,7 @@ function disputes(review, topic) {
 
 // Trials Gemini saw as relevant that no included paper stands for, by group, registration number or title.
 function notCovered(review) {
-  const records = Object.values(review.records);
+  const records = live(review);
   const spaced = (s) => ` ${words(s).join(' ')} `;
   const plain = (s) => words(s).join('');
   const included = records.filter((r) => r.status === 'included');
@@ -289,7 +369,7 @@ function notCovered(review) {
 }
 
 function screen(topic, o) {
-  load(topic);
+  if (load(topic).systematic) fail(`in a systematic review only people decide: systematic sheet ${topic} --pass 1 --reviewer <initials>, then systematic collect and systematic agree; Claude's view goes in with systematic suggest ${topic} --pass 1 --by claude --decisions <file>`);
   if (!o.decisions) fail('--decisions <file> is required');
   const decisions = readJsonFile(o.decisions);
   if (!Array.isArray(decisions)) fail('the decisions file must hold a list');
@@ -301,17 +381,19 @@ function decide(review, topic, decisions, rest) {
   for (const { id, include, reason, group } of decisions) {
     const record = Object.hasOwn(review.records, id) ? review.records[id] : null;
     if (!record) problems.push(`unknown paper ${id}`);
+    else if (record.duplicateOf) problems.push(`${id} is a duplicate of ${record.duplicateOf}: decide that one`);
     else if (typeof include !== 'boolean') problems.push(`${id}: include must be true or false`);
     else if (include && record.retracted) problems.push(`${id} is retracted and cannot be included`);
     else if (!include && (!ownWords(reason, record.title).length || VAGUE.test(reason))) vague.push(id);
     else Object.assign(record, { status: include ? 'included' : 'excluded', reason: reason ?? '', group: group ?? record.group, decidedBy: 'claude' });
+    if (record && group !== undefined) delete record.linked; // a person's group, no longer the script's
   }
   if (vague.length) problems.push(`${vague.length} exclusion(s) with a reason that names no rule (${vague.slice(0, 10).join(', ')}${vague.length > 10 ? ', ...' : ''}): a reason says which rule the paper breaks, such as "single arm", "not oesophageal cancer", "no surgery"`);
-  const count = Object.values(review.records).filter((r) => r.status === 'included').length;
-  if (count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
+  const count = live(review).filter((r) => r.status === 'included').length;
+  if (!review.systematic && count > MAX_INCLUDED) problems.push(`${count} papers would be included, the limit is ${MAX_INCLUDED}`);
   let bySuggestion = 0;
   if (rest) {
-    for (const r of Object.values(review.records)) {
+    for (const r of live(review)) {
       if (r.status !== 'candidate' || r.suggestion?.verdict !== 'exclude') continue;
       Object.assign(r, { status: 'excluded', reason: r.suggestion.reason, decidedBy: 'suggestion' });
       bySuggestion++;
@@ -319,10 +401,10 @@ function decide(review, topic, decisions, rest) {
   }
   problems.push(...disputes(review, topic));
   if (problems.length) fail(`nothing saved: ${problems.join('; ')}`);
-  const toDecide = Object.values(review.records).filter((r) => r.status === 'candidate').map((r) => r.id);
+  const toDecide = live(review).filter((r) => r.status === 'candidate').map((r) => r.id);
   const trials = notCovered(review);
   return {
-    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), totals: { records: Object.keys(review.records).length, included: count, excluded: Object.values(review.records).filter((r) => r.status === 'excluded').length },
+    decided: decisions.length, ...(rest ? { excludedBySuggestion: bySuggestion } : {}), totals: { records: live(review).length, included: count, excluded: live(review).filter((r) => r.status === 'excluded').length },
     open: { ...stillOpen(review), ...(rest && toDecide.length ? { toDecide } : {}), ...(trials.length ? { trialsNotCovered: trials } : {}) },
   };
 }
@@ -336,34 +418,94 @@ function article(xml) {
   return { text: paperText(xml), imageTables: tables.filter((t) => !/<(?:\w+:)?table[\s>]/.test(t)).length };
 }
 
+// A kept record's own text state is what a later merge, or the undoing of one, starts from.
+function setText(review, id, change) {
+  change(review.records[id].own ?? review.records[id]);
+  if (review.records[id].own) repool(review, id);
+  return review.records[id];
+}
+
 async function fetchPapers(topic, o) {
-  const review = load(topic);
-  const undecided = Object.values(review.records).filter((r) => r.status === 'candidate').length;
-  if (undecided) fail(`${undecided} record(s) have no decision: screen every record first (list ${topic} --status candidate)`);
+  let review = load(topic);
+  const sys = review.systematic;
+  const wanted = (r) => (sys ? goesOn(r) && r.status !== 'excluded' : r.status === 'included');
+  const undecided = live(review).filter((r) => (sys ? !r.agreed?.[1]?.verdict : r.status === 'candidate')).length;
+  if (undecided) fail(`${undecided} record(s) have no decision: ${sys ? `people screen them and agree first (systematic agree ${topic} --pass 1)` : `screen every record first (list ${topic} --status candidate)`}`);
   const dir = join(folder(topic), 'papers');
-  const file = (r) => join(dir, `${r.id}.txt`);
+  const file = (r) => join(dir, textFile(r));
   mkdirSync(dir, { recursive: true });
 
-  if (o.paper !== undefined || o.file !== undefined) {
+  const marking = o['not-retrieved'];
+  const marked = !marking && o.file === undefined && o.paper !== undefined && known(review, o.paper).notRetrieved;
+  if (marking) {
+    if (!sys) fail('--not-retrieved is for a systematic review');
+    if (!o.paper || o.file !== undefined) fail('--not-retrieved goes with --paper and without --file');
+    const record = known(review, o.paper);
+    if (record.duplicateOf) fail(`${record.id} is a duplicate of ${record.duplicateOf}`);
+    if (!wanted(record)) fail(`${record.id} is not going on to full text: see systematic agree`);
+    return update(topic, (now) => {
+      const paper = now.records[record.id];
+      if (paper.notRetrieved && (paper.human?.[2] || paper.agreed?.[2]?.verdict)) fail(`${paper.id}: ${markedOverVerdicts(topic)}; nothing changed`);
+      const held = Object.values(now.records).find((c) => c.duplicateOf === paper.id && ['full', 'pdf'].includes(c.text));
+      if (held) fail(`${paper.id}: its duplicate ${held.id} has the full text (research/${topic}/papers/${held.id}.txt), so it was retrieved and nothing changed`);
+      const mark = (review) => setText(review, paper.id, (own) => {
+        if (!own.notRetrieved) own.unmarked = { text: own.text ?? null, imageTables: own.imageTables ?? 0 };
+        Object.assign(own, { text: 'none', imageTables: 0, notRetrieved: true });
+      });
+      // Tried on a copy: the mark changes the text back to title and abstract, and verdicts given on those return.
+      const after = structuredClone(now);
+      mark(after);
+      retext(after);
+      const judges = (c) => [...Object.keys(c.human?.[2] ?? {}), ...(c.agreed?.[2]?.by?.split(' + ') ?? [])];
+      const members = Object.values(after.records).filter((c) => c.id === paper.id || c.duplicateOf === paper.id);
+      const before = judges(paper);
+      const who = [...new Set([...before, ...members.flatMap((c) => judges(c.own ?? c))])].sort();
+      if (who.length) fail(`${paper.id}: ${who.join(' and ')} judged its full text${before.length ? '' : ' (title and abstract); those verdicts, set aside for the present text, would count again'}, so it is not marked over their verdicts and nothing changed. If they did not read it: systematic withdraw ${topic} --pass 2 --reviewer <initials> --yes for each, then collect their sheets again with this row empty`);
+      mark(now);
+      const aside = setAside(formFile(topic, paper.id));
+      return { ...(aside ? { extractionSetAside: aside } : {}), notRetrieved: paper.id, title: paper.title, undo: `research fetch ${topic} --paper ${paper.id}` };
+    });
+  }
+  // The mark may sit on a duplicate: each gets back what it had before, and the fetch below asks about the records as they are now.
+  if (marked) review = update(topic, (now) => {
+    for (const m of Object.values(now.records).filter((c) => c.id === o.paper || c.duplicateOf === o.paper)) {
+      const own = m.own ?? m;
+      if (!own.notRetrieved) continue;
+      Object.assign(own, own.unmarked ?? { text: null });
+      delete own.notRetrieved; delete own.unmarked;
+    }
+    if (now.records[o.paper].own) repool(now, o.paper);
+    return now;
+  });
+  else if (o.paper !== undefined || o.file !== undefined) {
     if (!o.paper || !o.file) fail('--paper and --file go together');
     const record = known(review, o.paper);
-    if (record.status !== 'included') fail(`${record.id} is not included: screen it first`);
+    if (record.duplicateOf) fail(`${record.id} is a duplicate of ${record.duplicateOf}`);
+    if (!wanted(record)) fail(`${record.id} is not ${sys ? 'going on to full text: see systematic agree' : 'included: screen it first'}`);
     const type = extname(o.file).toLowerCase();
     if (type !== '.pdf' && type !== '.txt') fail('--file must be a .pdf or .txt');
     const text = type === '.pdf' ? pdfText(o.file) : readFileSync(o.file, 'utf8');
     if (!text.trim()) fail(`no text in ${o.file} (a scanned PDF needs OCR first)`);
-    update(topic, (now) => {
+    const aside = update(topic, (now) => {
       // A form made from the earlier file would count as finished.
-      if (!existsSync(file(record)) || readFileSync(file(record), 'utf8') !== text) rmSync(formFile(topic, record.id), { force: true });
-      writeFileSync(file(record), text);
-      Object.assign(now.records[record.id], { text: 'pdf', imageTables: 0 });
+      const shown = file(now.records[record.id]);
+      const moved = !existsSync(shown) || readFileSync(shown, 'utf8') !== text ? setAside(formFile(topic, record.id)) : '';
+      writeFileSync(join(dir, `${record.id}.txt`), text);
+      setText(now, record.id, (own) => {
+        Object.assign(own, { text: 'pdf', imageTables: 0 });
+        delete own.notRetrieved; delete own.unmarked;
+      });
+      return moved;
     });
+    const now = load(topic);
+    const stale = now.records[record.id].stale;
+    const again = { ...(aside ? { extractionSetAside: aside } : {}), ...judgedOnAnother(now, stale ? [{ id: record.id, reviewers: stale }] : []) };
     // A note, not a refusal: a PDF text layer can be poor.
     const plain = (s) => words(s.normalize('NFKD').replace(/\p{M}/gu, '')).filter((w) => w.length >= 4);
     const head = new Set(plain(text.slice(0, 5000)));
     const title = plain(record.title);
     const other = title.filter((w) => !head.has(w)).length > title.length / 2;
-    return { stored: record.id, characters: text.length, ...(other ? { note: `most words of the title are not near the start of the file: check that this file is ${record.id}, "${record.title}"` } : {}) };
+    return { stored: record.id, characters: text.length, ...again, ...(other ? { note: `most words of the title are not near the start of the file: check that this file is ${record.id}, "${record.title}"` } : {}) };
   }
 
   const done = { full: [], abstract: [], none: [], pdf: [], missingTables: [], failed: [] };
@@ -371,23 +513,41 @@ async function fetchPapers(topic, o) {
     done[r.text].push(r.text === 'abstract' || r.text === 'none' ? { id: r.id, link } : r.id);
     if (r.imageTables) done.missingTables.push({ id: r.id, link, imageTables: r.imageTables });
   };
-  for (const r of Object.values(review.records).filter((x) => x.status === 'included')) {
+  const has = (r) => r.notRetrieved || ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r)));
+  // Only a systematic review holds records from other databases (they name their source): Europe PMC is asked which are open.
+  const unknown = live(review).filter((r) => wanted(r) && !has(r) && r.text !== 'pdf' && r.source && openPmcid(r) === undefined);
+  const unanswered = new Map();
+  for (let i = 0; i < unknown.length; i += 50) {
+    const batch = unknown.slice(i, i + 50);
+    try {
+      const open = await openText(batch);
+      update(topic, (now) => { for (const r of batch) now.records[r.id].open = { ids: identifiers(r), pmcid: open.get(r.id) }; });
+    } catch (error) { for (const r of batch) unanswered.set(r.id, `Europe PMC did not answer, so whether its text is open is not known: run fetch again: ${error.message}`); }
+  }
+  for (const r of live(load(topic)).filter(wanted)) {
     const link = linkOf(r);
-    if ((r.text === 'pdf' || r.text === 'full') && existsSync(file(r))) { report(r, link); continue; }
+    if (has(r)) { report(r, link); continue; }
     if (r.text === 'pdf') { done.failed.push({ id: r.id, error: 'supplied file is missing, give it again' }); continue; }
+    if (unanswered.has(r.id)) { done.failed.push({ id: r.id, error: unanswered.get(r.id) }); continue; }
     let full = null;
-    if (r.openAccess) {
+    const pmcid = openPmcid(r);
+    if (pmcid) {
       try {
-        full = article(await fullText(r.pmcid));
+        full = article(await fullText(pmcid));
       } catch (error) { done.failed.push({ id: r.id, error: `run fetch again: ${error.message}` }); continue; }
     }
     report(update(topic, (now) => {
       const paper = now.records[r.id];
-      if (paper.text !== 'pdf') { // a file attached meanwhile wins
-        Object.assign(paper, { text: full ? 'full' : paper.abstract ? 'abstract' : 'none', imageTables: full?.imageTables ?? 0 });
-        if (paper.text !== 'none') writeFileSync(file(paper), full?.text ?? `${paper.title}\n${paper.abstract}`);
+      if (paper.text === 'pdf' || paper.notRetrieved) return paper; // a file attached or a mark set meanwhile wins
+      const text = full ? 'full' : paper.abstract ? 'abstract' : 'none';
+      if (text !== 'none') {
+        const content = full?.text ?? `${paper.title}\n${paper.abstract}`;
+        const own = join(dir, `${paper.id}.txt`);
+        // A form made from the earlier text would count as finished.
+        if (existsSync(file(paper)) && readFileSync(file(paper), 'utf8') !== content) setAside(formFile(topic, paper.id));
+        writeFileSync(own, content);
       }
-      return paper;
+      return setText(now, paper.id, (own) => Object.assign(own, { text, imageTables: full?.imageTables ?? 0 }));
     }), link);
   }
   if (done.failed.length) {
@@ -411,7 +571,8 @@ async function websearch(topic) {
   const quota = readQuota();
   if (lowGemini(quota)) fail(`${lowGemini(quota)}: try again later`);
   const titles = Object.values(before.records).map((r) => r.title);
-  const { data, error } = await searchWeb({ question: before.question, titles, model: await workerModel() });
+  const model = await workerModel();
+  const { data, error } = await searchWeb({ question: before.question, titles, model });
   if (error) fail(`web search failed: ${error}`);
   const records = []; const unmatched = []; const failed = [];
   for (const paper of data.papers) {
@@ -427,7 +588,7 @@ async function websearch(topic) {
     const key = (u) => `${u.title} ${u.doi} ${u.pmid}`.toLowerCase();
     const listed = new Set(review.unmatched.map(key));
     for (const u of unmatched) if (!listed.has(key(u))) { listed.add(key(u)); review.unmatched.push(u); }
-    review.searches.push({ query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen });
+    review.searches.push({ ...sourceOf(review, 'web search'), query: `websearch: ${data.queries.join(' | ')}`, date: today(), hits: data.papers.length, taken: records.length, also_seen: data.also_seen, model });
     return fresh;
   });
   if (failed.length) {
@@ -437,12 +598,20 @@ async function websearch(topic) {
   return { found: data.papers.length, confirmed: records.length, added, unmatched: unmatched.map((u) => u.title), ...(failed.length ? { failed } : {}), also_seen: data.also_seen };
 }
 
-const paperFile = (topic, id) => join(folder(topic), 'papers', `${id}.txt`);
+const paperFile = (topic, record) => join(folder(topic), 'papers', textFile(record));
 const formFile = (topic, id) => join(folder(topic), 'extract', `${id}.json`);
-const readable = (review) => Object.values(review.records).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
-function paperOf(topic, id) {
-  if (!existsSync(paperFile(topic, id))) fail('the paper text is missing: run fetch again');
-  return readFileSync(paperFile(topic, id), 'utf8');
+// A form that no longer counts may hold corrections made by hand: renamed, never deleted.
+export function setAside(file) {
+  if (!existsSync(file)) return '';
+  let n = 1;
+  while (existsSync(`${file}.old-${n}`)) n++;
+  renameSync(file, `${file}.old-${n}`);
+  return `${file}.old-${n}`;
+}
+const readable = (review) => live(review).filter((r) => r.status === 'included' && ['full', 'abstract', 'pdf'].includes(r.text));
+function paperOf(topic, record) {
+  if (!existsSync(paperFile(topic, record))) fail('the paper text is missing: run fetch again');
+  return readFileSync(paperFile(topic, record), 'utf8');
 }
 // A form that cannot be read is never overwritten: it may hold corrections made by hand.
 // An older one is: with `redo` it counts as absent, otherwise it is named.
@@ -469,7 +638,7 @@ function report(lines, failed, what, unit = 'paper(s)') {
 const nameOf = (job) => job.record?.id ?? job.records.map((r) => r.id).join(', ');
 
 // Up to three workers over the queue, each job one paper or one batch of records; nothing new starts when the Gemini quota is low.
-async function lanes(queue, command, failed, work) {
+export async function lanes(queue, command, failed, work) {
   let stopped = null;
   const model = queue.length ? await workerModel() : null;
   const lane = async (number) => {
@@ -487,24 +656,35 @@ async function lanes(queue, command, failed, work) {
 
 const BATCH = 25;
 
-async function suggest(topic) {
+async function suggest(topic, o) {
   const before = load(topic);
-  const todo = Object.values(before.records).filter((r) => !r.suggestion);
-  const queue = Array.from({ length: Math.ceil(todo.length / BATCH) }, (_, i) => ({ records: todo.slice(i * BATCH, (i + 1) * BATCH) }));
-  const notes = []; const failed = [];
+  if (o.pass !== undefined && !(before.systematic && ['1', '2'].includes(o.pass))) fail('--pass is 1 or 2, in a systematic review only');
+  if (before.systematic) protocolFirst(before);
+  const second = o.pass === '2';
+  const key = second ? 'fullSuggestion' : 'suggestion';
+  const scope = (review) => live(review).filter((r) => !second || goesOn(r));
+  const todo = scope(before).filter((r) => !r[key]);
+  const notes = []; const failed = []; const queue = [];
+  if (second) {
+    // One paper a worker, on its full text.
+    const noText = [];
+    for (const r of todo) (['full', 'pdf'].includes(r.text) && existsSync(paperFile(topic, r)) ? queue : noText).push({ records: [r] });
+    if (noText.length) notes.push(`no full text, so no suggestion (fetch, or fetch --paper --file): ${noText.map(nameOf).join(', ')}`);
+  } else for (let i = 0; i < todo.length; i += BATCH) queue.push({ records: todo.slice(i, i + BATCH) });
   await lanes(queue, 'suggest', failed, async ({ records }, model) => {
-    const { found, invented } = await suggestRecords({ question: before.question, records, model });
+    const { found, invented } = await suggestRecords({ question: before.question, records, model, ...(second ? { text: paperOf(topic, records[0]) } : {}) });
     update(topic, (review) => {
-      for (const [id, suggestion] of found) if (review.records[id]) review.records[id].suggestion = suggestion;
+      for (const [id, suggestion] of found) if (review.records[id]) review.records[id][key] = { ...suggestion, model };
     });
     const left = records.filter((r) => !found.has(r.id)).map((r) => r.id);
     if (left.length) failed.push(`${left.join(', ')}: left out by the worker, run suggest again`);
     if (invented.length) notes.push(`ignored ids that were not asked for: ${invented.join(', ')}`);
   });
-  const all = Object.values(load(topic).records);
-  const given = all.filter((r) => r.suggestion);
-  const tally = SUGGESTED.map((v) => `${given.filter((r) => r.suggestion.verdict === v).length} ${v}`).join(', ');
-  return report([...notes, `${given.length} of ${all.length} records have a suggestion: ${tally}`], failed.sort(), 'not suggested', 'group(s) of records');
+  const all = scope(load(topic));
+  const given = all.filter((r) => r[key]);
+  // In a systematic review not even the tally: Claude suggests without having seen Gemini's.
+  const tally = before.systematic ? ` (list shows one once Claude's is saved: systematic suggest)` : `: ${SUGGESTED.map((v) => `${given.filter((r) => r[key].verdict === v).length} ${v}`).join(', ')}`;
+  return report([...notes, `${given.length} of ${all.length} records have a suggestion${tally}`], failed.sort(), 'not suggested', 'group(s) of records');
 }
 
 async function extract(topic) {
@@ -519,7 +699,7 @@ async function extract(topic) {
     } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
   }
   await lanes(queue, 'extract', failed, async ({ record, older }, model) => {
-    const { saved, note } = await extractPaper({ record, text: paperOf(topic, record.id), model });
+    const { saved, note } = await extractPaper({ record, text: paperOf(topic, record), model });
     writeJson(formFile(topic, record.id), saved);
     lines.push([summary(saved), older && 'redone, its form was an older one', note].filter(Boolean).join('; '));
   });
@@ -533,7 +713,7 @@ function verify(topic) {
       const saved = readForm(topic, record.id);
       if (!saved) continue;
       if (saved.text !== record.text) fail(`the form was made from ${saved.text} text, the paper is now ${record.text}: run extract`);
-      checkForm(saved, paperOf(topic, record.id));
+      checkForm(saved, paperOf(topic, record));
       writeJson(formFile(topic, record.id), saved);
       lines.push(summary({ ...saved, id: record.id }));
     } catch (error) { failed.push(`${record.id}: failed: ${oneLine(error)}`); }
@@ -542,15 +722,15 @@ function verify(topic) {
 }
 
 // Included papers in reference order, each with its form rechecked against the paper text as it is now.
-function gather(topic, review) {
+export function gather(topic, review) {
   return included(review).sort((a, b) => a.ref - b.ref).map((record) => {
-    const text = existsSync(paperFile(topic, record.id)) ? readFileSync(paperFile(topic, record.id), 'utf8') : '';
+    const text = existsSync(paperFile(topic, record)) ? readFileSync(paperFile(topic, record), 'utf8') : '';
     try {
       if (!['full', 'abstract', 'pdf'].includes(record.text)) fail('no text');
       const saved = readForm(topic, record.id);
       if (!saved) fail('run extract');
       if (saved.text !== record.text) fail(`the form was made from ${saved.text} text, the paper is now ${record.text}: run extract`);
-      return { record, text, form: checkForm(saved, paperOf(topic, record.id)) };
+      return { record, text, form: checkForm(saved, paperOf(topic, record)) };
     } catch (error) { return { record, text, why: oneLine(error) }; }
   });
 }
@@ -585,7 +765,7 @@ const keyOf = (s) => `${s.under}\n${s.text}`;
 
 // What is saved for one paper against what the summary and the paper say now.
 function auditState(topic, record, mine) {
-  const text = paperOf(topic, record.id);
+  const text = paperOf(topic, record);
   const paper = createHash('sha256').update(text).digest('hex');
   let saved = null;
   try { saved = readJsonFile(auditFile(topic, record.id)); } catch { /* none, or unreadable: audit again */ }
@@ -670,7 +850,9 @@ function notes(topic, review, byRef, summaryText) {
     } catch { stale.push(r); }
   }
   const never = included(review).filter((r) => !byRef.has(r.ref));
+  const duplicates = unsettled(review);
   return [...open.sort((a, b) => a.line - b.line).map((f) => f.text),
+    ...(duplicates ? [`duplicates not settled: ${duplicates.uncertain + duplicates.notYetMerged} pair(s)${duplicates.largeGroups ? `, ${duplicates.largeGroups} large group(s) to look at` : ''}: run ${duplicates.run}`] : []),
     ...uncited(summaryText).map((s) => `not cited, so not audited: line ${s.line}: "${s.text}"`),
     !byRef.size ? 'audit: nothing cited' : stale.length ? `audit: not run on the present sentences of ${stale.map((r) => `[${r.ref}]`).join(', ')}: run audit ${topic}` : 'audit: run on the present sentences',
     ...(never.length ? [`not cited in summary.md: ${never.map((r) => `[${r.ref}] ${r.id}`).join(', ')}`] : [])];
@@ -686,10 +868,14 @@ function finish(topic) {
     if (!existsSync(file)) problems = [`summary.md is missing from ${folder(topic)}`];
     else {
       const summaryText = readFileSync(file, 'utf8');
-      problems = [...unwritten, ...checkSummary(summaryText, review, papers)];
+      problems = [...unwritten, ...checkSummary(summaryText, review, papers, review.systematic ? notSystematic(review) : undefined)];
       also = notes(topic, review, citing(topic), summaryText);
     }
   } catch (error) { problems = [`finish could not check, run it again: ${oneLine(error)}`]; }
+  try {
+    const review = load(topic);
+    if (review.systematic) also.push(...openJudgements(review).map((line) => `open: ${line}`));
+  } catch (error) { also.push(`open judgements could not be listed: ${oneLine(error)}`); }
   const quota = quotaTable(quotaBefore, readQuota());
   if (problems.length) {
     console.error(`research: summary.md has ${problems.length} problem(s)`);
@@ -703,11 +889,11 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   try {
     const { positionals: [command, topic], values } = parseArgs({
       allowPositionals: true,
-      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, anywhere: { type: 'boolean' } },
+      options: { rest: { type: 'boolean' }, question: one, query: one, max: one, paper: one, match: one, decisions: one, file: one, status: one, page: one, pass: one, anywhere: { type: 'boolean' }, 'not-retrieved': { type: 'boolean' }, systematic: { type: 'boolean' } },
     });
     const commands = {
       start: () => start(topic, values), search: () => searchCommand(topic, values), cited: () => cited(topic, values),
-      list: () => list(topic, values), suggest: () => suggest(topic), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
+      list: () => list(topic, values), suggest: () => suggest(topic, values), screen: () => screen(topic, values), fetch: () => fetchPapers(topic, values),
       websearch: () => websearch(topic), extract: () => extract(topic), verify: () => verify(topic), audit: () => audit(topic),
       tables: () => tables(topic), finish: () => finish(topic),
     };

@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -320,8 +320,8 @@ test('screen: says what is still open', async (t) => {
   const r = await s.screen([{ id: BARE, include: false, reason: 'no surgery' }]);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.json.open.undecided, 5);
-  assert.deepEqual(r.json.open.cutOff, [{ query: 'all', hits: 6, taken: 2 }]);
-  assert.match(r.json.open.toSeeTheRest, /--max up to 500.*narrow/);
+  assert.deepEqual(r.json.open.cutOff, [{ source: 'Europe PMC', query: 'all', hits: 6, taken: 2 }]);
+  assert.match(r.json.open.toSeeTheRest, /same query.*Europe PMC up to 500, PubMed and ClinicalTrials\.gov up to 10000.*narrow/);
   assert.deepEqual(r.json.open.alsoSeenNotFound, ['NEOTRIAL']);
   await s.run(['search', 'a', '--query', 'all']);
   assert.equal((await s.screen([])).json.open.cutOff, undefined);
@@ -599,20 +599,59 @@ test('commands started together all succeed and nothing is lost', async (t) => {
   assert.deepEqual(readdirSync(join(s.root, 'research', 'a')).sort(), ['.gitignore', 'review.json']);
 });
 
-test('a lock left by a killed command is taken over; a fresh one stops the command with a message', async (t) => {
+test('a lock is taken only from a process that is gone, however old it is', async (t) => {
   const s = await filled(t);
   const lock = join(s.root, 'research', 'a', 'review.lock');
-  mkdirSync(lock);
-  const old = new Date(Date.now() - 31_000);
-  utimesSync(lock, old, old);
-  const taken = await s.run(['search', 'a', '--query', 'all']);
+  const hold = (pid, host = hostname()) => { mkdirSync(lock); writeFileSync(join(lock, `${pid}~${process.platform}~${host}~x`), ''); const old = new Date(Date.now() - 3_600_000); utimesSync(lock, old, old); };
+  const search = () => s.run(['search', 'a', '--query', 'all']);
+  hold(spawnSync(process.execPath, ['-e', '']).pid); // ended
+  const taken = await search();
   assert.equal(taken.code, 0, taken.err);
   assert.equal(existsSync(lock), false);
-  mkdirSync(lock);
-  const held = await s.run(['search', 'a', '--query', 'all']);
-  assert.equal(held.code, 1);
-  assert.match(held.err, /another command is still writing.*run this one again/);
-  assert.equal(s.state().searches.length, 2);
+  mkdirSync(lock); // left empty by a command killed while releasing it
+  assert.equal((await search()).code, 0);
+  for (const [pid, host] of [[process.pid, hostname()], [999999, 'another-machine']]) {
+    hold(pid, host);
+    const held = await search();
+    assert.equal(held.code, 1, host);
+    assert.match(held.err, new RegExp(`process ${pid} on ${host}.*writing.*run this one again.*delete .*review\\.lock`));
+    assert.equal(existsSync(lock), true);
+    rmSync(lock, { recursive: true });
+  }
+  assert.equal(s.state().searches.length, 3);
+});
+
+test('a cut-off lock owner name is not read as a process on "undefined"', async (t) => {
+  const s = await filled(t);
+  const lock = join(s.root, 'research', 'a', 'review.lock');
+  mkdirSync(lock); writeFileSync(join(lock, '123'), '');
+  const r = await s.run(['search', 'a', '--query', 'all']);
+  assert.match(r.err, /another command is still writing/);
+});
+
+test('a save never writes over a review file that changed since it was read', async (t) => {
+  const s = await filled(t);
+  const code = `import { readFileSync, writeFileSync } from 'node:fs';
+import { update } from ${JSON.stringify(new URL('../scripts/research.mjs', import.meta.url).href)};
+update('a', (review) => { const f = 'research/a/review.json'; writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), marker: 'theirs' })); review.marker = 'mine'; });`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: s.root, encoding: 'utf8' });
+  assert.match(r.stderr, /review\.json changed while this command worked, nothing was saved: run it again/);
+  assert.equal(s.state().marker, 'theirs');
+  assert.deepEqual(readdirSync(join(s.root, 'research', 'a')).sort(), ['.gitignore', 'review.json']);
+});
+
+test('a mark set while fetch runs wins over the fetch', async (t) => {
+  const s = await filled(t);
+  s.edit((state) => {
+    state.systematic = true;
+    for (const r of Object.values(state.records)) r.agreed = { 1: { verdict: r.id === OPEN ? 'include' : 'exclude', reason: 'x', by: 'AB' } };
+  });
+  t.after(() => meanwhile.clear());
+  meanwhile.set('/PMC9508991/fullTextXML', () => s.edit((state) => { Object.assign(state.records[OPEN], { text: 'none', notRetrieved: true }); }));
+  const r = await s.run(['fetch', 'a']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([s.state().records[OPEN].text, s.state().records[OPEN].notRetrieved, r.json.full], ['none', true, []]);
+  assert.equal(existsSync(join(s.root, 'research', 'a', 'papers', `${OPEN}.txt`)), false);
 });
 
 test('fetch --file: a paper whose title is not at its start is noted', async (t) => {

@@ -1,0 +1,60 @@
+
+PMID- 33200892
+DP  - 2021 Jan 14
+TI  - Sotagliflozin in Patients with Diabetes and Recent Worsening Heart Failure.
+LID - 10.1056/NEJMoa2030183 [doi]
+AB  - BACKGROUND: Sodium-glucose cotransporter 2 (SGLT2) inhibitors reduce the risk of 
+      hospitalization for heart failure or death from cardiovascular causes among 
+      patients with stable heart failure. However, the safety and efficacy of SGLT2 
+AU  - Bhatt DL
+AU  - Szarek M
+CN  - SOLOIST-WHF Trial Investigators
+SI  - ClinicalTrials.gov/NCT03521934
+PT  - Clinical Trial, Phase III
+PT  - Journal Article
+PT  - Multicenter Study
+PT  - Randomized Controlled Trial
+PT  - Research Support, Non-U.S. Gov't
+JT  - The New England journal of medicine
+AID - 10.1056/NEJMoa2030183 [doi]
+
+PMID- 32905959
+DP  - 2020 Oct
+TI  - Safety and efficacy of atezolizumab in patients with autoimmune disease: Subgroup 
+      analysis of the SAUL study in locally advanced/metastatic urinary tract 
+      carcinoma.
+LID - S0959-8049(20)30423-8 [pii]
+LID - 10.1016/j.ejca.2020.07.023 [doi]
+AB  - AIM: Patients with pre-existing autoimmune disease (AID) are typically excluded 
+      from clinical trials of immune checkpoint inhibitors, and there are limited data 
+      on outcomes in this population. The single-arm international SAUL study of 
+AU  - Loriot Y
+AU  - Sternberg CN
+SI  - ClinicalTrials.gov/NCT02928406
+PT  - Clinical Trial
+PT  - Journal Article
+PT  - Multicenter Study
+PT  - Research Support, Non-U.S. Gov't
+JT  - European journal of cancer (Oxford, England : 1990)
+AID - S0959-8049(20)30423-8 [pii]
+AID - 10.1016/j.ejca.2020.07.023 [doi]
+
+PMID- 9500320
+DP  - 1998 Feb 28
+TI  - Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive 
+      developmental disorder in children.
+AB  - BACKGROUND: We investigated a consecutive series of children with chronic 
+      enterocolitis and regressive developmental disorder. METHODS: 12 children (mean 
+      age 6 years [range 3-10], 11 boys) were referred to a paediatric gastroenterology 
+AU  - Wakefield AJ
+AU  - Murch SH
+PT  - Journal Article
+PT  - Research Support, Non-U.S. Gov't
+PT  - Retracted Publication
+JT  - Lancet (London, England)
+RIN - Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2. PMID: 
+      15016483
+RIN - Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4. PMID: 
+      20137807
+AID - S0140673697110960 [pii]
+AID - 10.1016/s0140-6736(97)11096-0 [doi]

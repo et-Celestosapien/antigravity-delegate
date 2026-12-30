@@ -1,16 +1,21 @@
 ---
 name: antigravity-research
-description: Quick evidence review for any clinical, medical or scientific question whose answer rests on published studies, in the forms people type ("do X help patients with Y", "is A better than B", "which dose is better", "what does the evidence say about ...", "is there any data on ...", "find trials comparing ...", "summarise the literature on ..."), or a request for a systematic or evidence review. Load it before answering, even when the answer seems known, because numbers from memory have no source. Searches Europe PMC and the web, extracts results with Gemini through the Antigravity CLI, checks every number against the paper and writes a referenced summary with an evidence table. Not for coding, for reading or summarising PDFs the user already has (antigravity-digest), for a definition or a quick fact the user wants from general knowledge, or for a question about one patient.
+description: Quick evidence review, or a full systematic review (PRISMA 2020) screened by people, for any clinical, medical or scientific question whose answer rests on published studies, in the forms people type ("do X help patients with Y", "is A better than B", "which dose is better", "what does the evidence say about ...", "is there any data on ...", "find trials comparing ...", "summarise the literature on ..."), or a request for a systematic review or an evidence review. Load it before answering, even when the answer seems known, because numbers from memory have no source. Searches Europe PMC and the web, extracts results with Gemini through the Antigravity CLI, checks every number against the paper and writes a referenced summary with an evidence table. Not for coding, for reading or summarising PDFs the user already has (antigravity-digest), for a definition or a quick fact the user wants from general knowledge, or for a question about one patient.
 ---
 
 # antigravity-research: Gemini searches and extracts, scripts check, Claude judges
+
+## Quick or systematic: the user chooses
+- **Quick evidence review** (this file): hours, two AI readers screen, one approval. The default for an everyday question. Never call it systematic.
+- **Systematic review** (PRISMA 2020): a registered protocol, at least one subscription database the user searches, people decide on every record, bias and certainty. Weeks of the user's time. Follow `references/systematic.md`, not the steps below.
+
+Ask which one when the user says "systematic review", "meta-analysis", "PRISMA", "PROSPERO" or says it is for publication; no meta-analysis is done either way. To resume, `systematic status <topic>` (scripts/systematic.mjs) says where a systematic review stands.
 
 The user does not know these commands: run them yourself. `research` below means `node "<this skill's directory>/scripts/research.mjs"`, run from the user's project folder; everything is saved in `research/<topic>/` there. Never `cd` away from it. Read command output whole, never through `head`, `tail`, `cut` or `grep`, and every page of `list` (`--page`). Needs Node 22+, `agy` signed in, and `pdftotext` for supplied PDFs.
 
 On Windows run these commands with the Bash tool and single-quote `--query`: Windows PowerShell 5.1 strips the double quotes inside a query.
 
 ## Before you start
-- **What this is.** A quick evidence review. If the user wants a full systematic review for publication, say that this version makes a quick evidence review only, and ask whether that helps. Never call the result systematic.
 - **Not clinical advice.** A question about one patient is not for this skill. A general question behind it can be reviewed.
 - **Confidentiality.** Search terms go to Europe PMC and Google; the question, every record's abstract, the paper text and the summary's sentences go to Google. Remove patient identifiers (name, date of birth, record number, an unusual combination of details) before anything is written to the question file or a query. Never send the user's name or email.
 
@@ -58,7 +63,7 @@ research suggest <topic>
 ```
 Then read `research list <topic>` whole. Each line shows Gemini's `in`, `?` or `out` with its reason and trial, suggested `in` first, plus flags and possible same trials.
 - Decide every `in` and `?` paper yourself: read its abstract (`research list <topic> --paper <id>`).
-- Look through the `out` list for mistakes, such as a relevant trial or its secondary report; read the abstract of any in doubt. Gemini can be wrong.
+- Look through the `out` list for mistakes, such as a relevant trial, its secondary report, or one left out only because its abstract does not mention the outcome (the paper may); read the abstract of any in doubt. Gemini can be wrong.
 
 Look at each flag:
 - `asked for: ...` (a title note): the identifier led to a paper with a slightly different title. Make sure it is the paper meant, not a protocol, erratum or secondary report.
@@ -75,7 +80,7 @@ research screen <topic> --decisions <decisions.json> --rest
 The main report of a randomised trial that Gemini did not suggest out needs a reason no other excluded paper has: say what rules out that trial. Secondary reports, protocols and reviews may share one, such as "secondary analysis, main report included"; never reword a reason only to make it different. Deal with what the reply lists as `open`: `toDecide`, and `trialsNotCovered` (relevant trials with no included paper: search for the main report, or tell the user why there is none).
 
 ## 4. Approval (once)
-Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), how many records were found and excluded (`totals` in the last `screen` reply; do not count yourself) and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
+Before `fetch`, send one message with the quota table, the question and rules, the included papers (title, year, why), the relevant-looking trials left out on a reading of a rule rather than a clear breach (title and reason, so that the user can overrule), how many records were found and excluded (`totals` in the last `screen` reply; do not count yourself) and the main reasons, and **how many will be downloaded** (included papers flagged `open access`; the rest are abstract only). Say that their text goes to Google. Wait for a yes, and apply changes to the papers with `screen`. This is the only approval needed; if the user later adds papers, say how many more will be downloaded.
 
 ## 5. Fetch
 ```
@@ -126,7 +131,7 @@ Draft: verify before clinical use.
 ```
 - What the studies show: per trial group, design, patients, results with intervals and p-values, harms. Mark preprint and abstract-only evidence.
 - Disagreements: side by side, each with its source. Do not pool or average.
-- Limits: quick review, not systematic; Europe PMC and one web search only; screening by two AI readers (Claude and Gemini), not by people; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
+- Limits: quick review, not systematic; Europe PMC and one web search only; screening by two AI readers (Claude and Gemini), not by people; in two tests against published reviews such readers left out 3 of 30 eligible trials, so relevant trials may be missing; papers read as abstract only, not extracted, or with missing tables. Every included paper is used in the text or named here with the reason.
 - References: copy the entries of `references.md` unchanged, with their numbers; you may add to the end of one (a page).
 
 What a trial did and did not show:

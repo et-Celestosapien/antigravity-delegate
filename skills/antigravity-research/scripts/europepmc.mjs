@@ -34,13 +34,15 @@ function toRecord(r) {
     authors: r.authorString ?? '', journal: r.journalInfo?.journal?.title ?? '', year: r.pubYear ?? '', abstract, pubTypes,
     // Full text exists only when both flags are set.
     openAccess: r.isOpenAccess === 'Y' && r.inEPMC === 'Y' && /^PMC\d+$/.test(r.pmcid),
-    // Some retractions show only in the title, as "RETRACTED:" or "[Withdrawn]".
-    retracted: pubTypes.includes('Retracted Publication') || /^[^\p{L}\p{N}]*(?:retracted|withdrawn)(?:\s+(?:article|paper))?\s*(?::|\p{Pe})/iu.test(title), preprint: r.source === 'PPR',
+    retracted: pubTypes.includes('Retracted Publication') || retractedTitle(title), preprint: r.source === 'PPR',
     trialIds: [...new Set(`${title} ${abstract}`.match(/\b(?:NCT|ISRCTN)\d{8}\b/g))],
     imageTables: 0,
     foundBy: [], status: 'candidate', reason: '', group: '', text: null,
   };
 }
+
+// Some retractions show only in the title, as "RETRACTED:" or "[Withdrawn]".
+export const retractedTitle = (title) => /^[^\p{L}\p{N}]*(?:retracted|withdrawn)(?:\s+(?:article|paper))?\s*(?::|\p{Pe})/iu.test(title);
 
 // A reply that is not a result list must not read as "nothing found".
 async function getList(path) {
@@ -117,6 +119,23 @@ export async function linked(record, keep = () => true) {
   const records = [];
   for (let i = 0; i < queries.length; i += 50) records.push(...(await search(queries.slice(i, i + 50).join(' OR '), 50)).records);
   return records;
+}
+
+const paperIds = (r) => ({ pmid: /^\d+$/.test(r.pmid) ? r.pmid : '', pmcid: /^PMC\d+$/.test(r.pmcid) ? r.pmcid : '', doi: r.doi?.toLowerCase() ?? '' });
+// One paper only when an identifier is shared and none that both have differs.
+const samePaper = (a, b) => Object.keys(a).some((k) => a[k] && a[k] === b[k]) && Object.keys(a).every((k) => !a[k] || !b[k] || a[k] === b[k]);
+
+// For records another database gave: each record's id to the PMC id of its open full text, or ''.
+export async function openText(records) {
+  const queries = records.map((r) => {
+    const { pmid, pmcid, doi } = paperIds(r);
+    return pmid ? `(EXT_ID:${pmid} AND SRC:MED)` : pmcid ? `PMCID:${pmcid}` : doi ? `DOI:${quoted(doi)}` : '';
+  }).filter(Boolean);
+  const found = queries.length ? (await search(queries.join(' OR '), 4 * queries.length)).records.filter((f) => f.openAccess) : [];
+  return new Map(records.map((r) => {
+    const open = new Set(found.filter((f) => samePaper(paperIds(r), paperIds(f))).map((f) => f.pmcid));
+    return [r.id, open.size === 1 ? [...open][0] : ''];
+  }));
 }
 
 export async function fullText(pmcid) {
